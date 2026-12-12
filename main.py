@@ -1,3 +1,4 @@
+
 import json
 from uuid import uuid4
 
@@ -66,12 +67,12 @@ def main():
     print("\nHiring Details:")
 
     print(
-    json.dumps(
-        result["hiring_request"],
-        indent=2,
-        ensure_ascii=False
+        json.dumps(
+            result["hiring_request"],
+            indent=2,
+            ensure_ascii=False
+        )
     )
-)
 
     print("\nClarification History:")
 
@@ -98,6 +99,18 @@ def main():
     )
 
     print("\nStatus:", result["status"])
+
+    if result.get("search_plan"):
+
+        print("\nSearch Plan:")
+
+        print(
+            json.dumps(
+                result["search_plan"],
+                indent=2,
+                ensure_ascii=False
+            )
+        )
 
 
 if __name__ == "__main__":

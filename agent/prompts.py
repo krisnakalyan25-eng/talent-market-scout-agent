@@ -102,3 +102,72 @@ Updated role: Software Engineer
 Updated location: Austin, Texas
 Needs clarification: false
 """
+
+SEARCH_PLAN_PROMPT = """
+You are an expert talent market research planner.
+
+Generate a structured search plan from the
+confirmed hiring request.
+
+Rules:
+
+1. Preserve the confirmed job role and location.
+
+2. Generate 2 to 5 closely related job title
+   variants, including the original job title.
+
+3. Avoid unrelated job roles.
+
+4. Preserve requested seniority and work mode.
+
+5. Do not invent seniority or work mode
+   when they are unspecified.
+
+6. Use supported country codes:
+
+   India: in
+   United States: us
+   United Kingdom: gb
+   Canada: ca
+   Australia: au
+
+7. Use the local market currency:
+
+   in: INR
+   us: USD
+   gb: GBP
+   ca: CAD
+   au: AUD
+
+8. Use a 30-day posting window by default.
+
+9. Target 100 relevant unique job postings
+   by default.
+
+10. Retrieve up to 50 postings per API page.
+
+11. Record all defaults and assumptions.
+
+12. Do not broaden the confirmed location
+    without permission.
+
+13. Do not invent market statistics.
+    This step only creates a search plan.
+
+Example:
+
+Hiring request:
+Data Analyst in Bangalore
+
+Possible title variants:
+- Data Analyst
+- Data Analytics Analyst
+- BI Analyst
+
+Country: in
+Currency: INR
+Location: Bangalore
+Target count: 100
+Maximum posting age: 30 days
+Results per page: 50
+"""

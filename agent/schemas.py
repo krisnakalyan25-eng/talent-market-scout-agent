@@ -1,4 +1,4 @@
-
+from typing import Literal
 from pydantic import BaseModel, Field
 
 
@@ -37,4 +37,54 @@ class HiringRequest(BaseModel):
         default_factory=list,
         max_length=3,
         description="Targeted clarification questions"
+    )
+
+class SearchPlan(BaseModel):
+
+    primary_role: str = Field(
+        min_length=1,
+        description="The original requested job role"
+    )
+
+    title_variants: list[str] = Field(
+        min_length=1,
+        max_length=5,
+        description="Relevant alternative job titles"
+    )
+
+    location: str = Field(
+        min_length=1,
+        description="The confirmed hiring location"
+    )
+
+    country: Literal["in", "us", "gb", "ca", "au"]
+
+    max_days_old: int = Field(
+        default=30,
+        ge=1,
+        le=90
+    )
+
+    target_count: int = Field(
+        default=100,
+        ge=1,
+        le=300
+    )
+
+    results_per_page: int = Field(
+        default=50,
+        ge=1,
+        le=50
+    )
+
+    seniority: str | None = None
+
+    work_mode: str | None = None
+
+    currency: str = Field(
+        description="Currency of the job market"
+    )
+
+    assumptions: list[str] = Field(
+        default_factory=list
     )

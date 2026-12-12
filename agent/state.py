@@ -15,3 +15,5 @@ class AgentState(TypedDict):
     clarification_attempts: NotRequired[int]
 
     assumptions: NotRequired[list[str]]
+
+    search_plan: NotRequired[dict]
