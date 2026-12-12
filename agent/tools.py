@@ -1,4 +1,4 @@
-
+from langchain_core.tools import tool
 import requests
 
 from config import ADZUNA_APP_ID, ADZUNA_APP_KEY
@@ -146,3 +146,52 @@ def fetch_jobs(
         "retrieved_count": len(jobs),
         "jobs": jobs
     }
+
+@tool
+def search_jobs(
+    role: str,
+    location: str,
+    country: str,
+    page: int = 1,
+    results_per_page: int = 10,
+    max_days_old: int = 30
+) -> dict:
+    """
+    Search real job advertisements using Adzuna.
+
+    Args:
+        role: Job title or search keyword.
+        location: City or geographic region.
+        country: Country code, such as in, us, gb, ca or au.
+        page: Search results page number.
+        results_per_page: Number of jobs per page.
+        max_days_old: Maximum age of job postings.
+
+    Returns:
+        Job postings and search metadata.
+    """
+
+    try:
+
+        result = fetch_jobs(
+            role=role,
+            location=location,
+            country=country,
+            page=page,
+            results_per_page=results_per_page,
+            max_days_old=max_days_old
+        )
+
+        return {
+            "success": True,
+            **result
+        }
+
+    except (ValueError, RuntimeError) as error:
+
+        return {
+            "success": False,
+            "error": str(error),
+            "retrieved_count": 0,
+            "jobs": []
+        }
