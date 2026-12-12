@@ -11,12 +11,17 @@ from agent.nodes import (
     plan_search_node,
     unresolved_node,
     select_search_tools_node,
-    execute_search_tools_node
+    execute_search_tools_node,
+    paginate_jobs_node
 )
 
 
 MAX_CLARIFICATION_ATTEMPTS = 2
 
+
+# --------------------------------
+# 1. INTAKE ROUTING
+# --------------------------------
 
 def route_after_intake(state: AgentState):
 
@@ -39,6 +44,10 @@ def route_after_intake(state: AgentState):
     return "plan_search"
 
 
+# --------------------------------
+# 2. SEARCH PLANNING ROUTING
+# --------------------------------
+
 def route_after_planning(state: AgentState):
 
     if (
@@ -50,6 +59,10 @@ def route_after_planning(state: AgentState):
 
     return "end"
 
+
+# --------------------------------
+# 3. TOOL SELECTION ROUTING
+# --------------------------------
 
 def route_after_tool_selection(state: AgentState):
 
@@ -63,11 +76,30 @@ def route_after_tool_selection(state: AgentState):
     return "end"
 
 
+# --------------------------------
+# 4. SEARCH ROUTING
+# --------------------------------
+
+def route_after_search(state: AgentState):
+
+    if state.get("raw_jobs"):
+
+        return "paginate_jobs"
+
+    return "end"
+
+
+# --------------------------------
+# 5. BUILD GRAPH
+# --------------------------------
+
 def build_graph():
 
     builder = StateGraph(AgentState)
 
-    # Register nodes.
+    # --------------------------------
+    # REGISTER ALL NODES
+    # --------------------------------
 
     builder.add_node(
         "intake",
@@ -104,14 +136,23 @@ def build_graph():
         execute_search_tools_node
     )
 
-    # Initial edge.
+    builder.add_node(
+        "paginate_jobs",
+        paginate_jobs_node
+    )
+
+    # --------------------------------
+    # INITIAL EDGE
+    # --------------------------------
 
     builder.add_edge(
         START,
         "intake"
     )
 
-    # Intake and clarification routing.
+    # --------------------------------
+    # INTAKE ROUTING
+    # --------------------------------
 
     intake_routes = {
         "clarify": "clarify",
@@ -125,6 +166,10 @@ def build_graph():
         intake_routes
     )
 
+    # --------------------------------
+    # CLARIFICATION ROUTING
+    # --------------------------------
+
     builder.add_edge(
         "clarify",
         "resolve_clarification"
@@ -136,34 +181,51 @@ def build_graph():
         intake_routes
     )
 
-    # Search planning routing.
+    # --------------------------------
+    # SEARCH PLANNING ROUTING
+    # --------------------------------
 
     builder.add_conditional_edges(
         "plan_search",
         route_after_planning,
         {
-            "select_search_tools":
-                "select_search_tools",
+            "select_search_tools": "select_search_tools",
             "end": END
         }
     )
 
-    # Tool selection routing.
+    # --------------------------------
+    # TOOL SELECTION ROUTING
+    # --------------------------------
 
     builder.add_conditional_edges(
         "select_search_tools",
         route_after_tool_selection,
         {
-            "execute_search_tools":
-                "execute_search_tools",
+            "execute_search_tools": "execute_search_tools",
             "end": END
         }
     )
 
-    # Temporary ending points.
+    # --------------------------------
+    # SEARCH EXECUTION ROUTING
+    # --------------------------------
+
+    builder.add_conditional_edges(
+        "execute_search_tools",
+        route_after_search,
+        {
+            "paginate_jobs": "paginate_jobs",
+            "end": END
+        }
+    )
+
+    # --------------------------------
+    # ENDING POINTS
+    # --------------------------------
 
     builder.add_edge(
-        "execute_search_tools",
+        "paginate_jobs",
         END
     )
 
@@ -171,6 +233,10 @@ def build_graph():
         "unresolved",
         END
     )
+
+    # --------------------------------
+    # CHECKPOINTER
+    # --------------------------------
 
     memory = MemorySaver()
 

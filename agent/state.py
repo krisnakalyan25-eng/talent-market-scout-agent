@@ -27,3 +27,9 @@ class AgentState(TypedDict):
     search_errors: NotRequired[list[str]]
 
     search_metadata: NotRequired[list[dict]]
+    
+    pagination_requests: NotRequired[int]
+
+    pagination_completed: NotRequired[bool]
+
+    pagination_stop_reason: NotRequired[str]

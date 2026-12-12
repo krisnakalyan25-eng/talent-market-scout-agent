@@ -21,9 +21,14 @@ def main():
     # 1. HIRING INTAKE
     # --------------------------------
 
+    
     user_request = input(
-        "Enter your hiring request: "
-    )
+            "Enter your hiring request: "
+        ).strip()
+
+    if not user_request:
+            print("Hiring request cannot be empty.")
+            return
 
     initial_state = {
         "user_request": user_request
@@ -169,7 +174,24 @@ def main():
     else:
 
         print("\nNo raw job postings found.")
+    if "pagination_requests" in result:
 
+        print("\n--- PAGINATION DETAILS ---")
+
+        print(
+            "Additional page requests:",
+            result.get("pagination_requests", 0)
+        )
+
+        print(
+            "Pagination completed:",
+            result.get("pagination_completed")
+        )
+
+        print(
+            "Stop reason:",
+            result.get("pagination_stop_reason")
+        )
     # --------------------------------
     # 6. SEARCH ERRORS
     # --------------------------------

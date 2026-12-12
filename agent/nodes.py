@@ -41,7 +41,11 @@ search_llm = llm.bind_tools(
     [search_jobs]
 )
 
+MAX_PAGES_PER_TITLE = 3
 
+MAX_PAGINATION_REQUESTS = 6
+
+MAX_RAW_POSTINGS = 300
 
 def intake_node(state: AgentState):
 
@@ -544,4 +548,220 @@ def execute_search_tools_node(state: AgentState):
         "search_metadata": search_metadata,
         "search_errors": errors,
         "status": status
+    }
+
+def paginate_jobs_node(state: AgentState):
+
+    print("\n[NODE] Pagination")
+
+    plan = state["search_plan"]
+
+    raw_jobs = list(
+        state.get("raw_jobs", [])
+    )
+
+    metadata = list(
+        state.get("search_metadata", [])
+    )
+
+    tool_results = list(
+        state.get("tool_results", [])
+    )
+
+    errors = list(
+        state.get("search_errors", [])
+    )
+
+    page_size = plan["results_per_page"]
+
+    raw_target = min(
+        MAX_RAW_POSTINGS,
+        int(plan["target_count"] * 1.5)
+    )
+
+    pagination_requests = 0
+
+    stop_reason = "Available pages exhausted."
+
+    initial_searches = list(metadata)
+
+    if any(
+        "rate limit" in error.lower()
+        for error in errors
+    ):
+        return {
+            "pagination_requests": 0,
+            "pagination_completed": False,
+            "pagination_stop_reason":
+                "API rate limit reached."
+        }
+
+    for search in initial_searches:
+
+        role = search["role"]
+
+        total_available = search.get(
+            "total_available"
+        )
+
+        if not isinstance(total_available, int):
+            continue
+
+        if total_available <= page_size:
+            continue
+
+        for page in range(
+            2, MAX_PAGES_PER_TITLE + 1
+        ):
+
+            if len(raw_jobs) >= raw_target:
+                break
+
+            if (
+                pagination_requests
+                >= MAX_PAGINATION_REQUESTS
+            ):
+                break
+
+            if (
+                (page - 1) * page_size
+                >= total_available
+            ):
+                break
+
+            arguments = {
+                "role": role,
+                "location": plan["location"],
+                "country": plan["country"],
+                "page": page,
+                "results_per_page": page_size,
+                "max_days_old": plan["max_days_old"]
+            }
+
+            print(f"\nSearching: {role}")
+            print(f"Page: {page}")
+
+            pagination_requests += 1
+
+            try:
+
+                result = search_jobs.invoke(
+                    arguments
+                )
+
+            except Exception:
+
+                errors.append(
+                    f"{role}, page {page}: "
+                    "Tool execution failed."
+                )
+
+                break
+
+            tool_results.append({
+                "tool_name": "search_jobs",
+                "arguments": arguments,
+                "result": result
+            })
+
+            if not result.get("success"):
+
+                error = result.get(
+                    "error",
+                    "Unknown API error."
+                )
+
+                errors.append(
+                    f"{role}, page {page}: {error}"
+                )
+
+                print("Error:", error)
+
+                break
+
+            jobs = result.get("jobs", [])
+
+            remaining_capacity = (
+                MAX_RAW_POSTINGS - len(raw_jobs)
+            )
+
+            accepted_jobs = jobs[
+                :remaining_capacity
+            ]
+
+            raw_jobs.extend(accepted_jobs)
+
+            metadata.append({
+                "role": role,
+                "location": plan["location"],
+                "country": plan["country"],
+                "page": page,
+                "total_available":
+                    result.get("total_available"),
+                "retrieved_count": len(jobs),
+                "retained_count":
+                    len(accepted_jobs)
+            })
+
+            print("Retrieved jobs:", len(jobs))
+
+            print(
+                "Total raw postings:",
+                len(raw_jobs)
+            )
+
+            if len(jobs) < page_size:
+                break
+
+        if any(
+            "rate limit" in error.lower()
+            for error in errors
+        ):
+            stop_reason = "API rate limit reached."
+            break
+
+        if len(raw_jobs) >= raw_target:
+            stop_reason = "Raw collection target reached."
+            break
+
+        if (
+            pagination_requests
+            >= MAX_PAGINATION_REQUESTS
+        ):
+            stop_reason = "Pagination request limit reached."
+            break
+
+    if len(raw_jobs) >= raw_target:
+        stop_reason = "Raw collection target reached."
+
+    print("\n--- PAGINATION SUMMARY ---")
+
+    print(
+        "Additional page requests:",
+        pagination_requests
+    )
+
+    print(
+        "Total raw postings:",
+        len(raw_jobs)
+    )
+
+    print("Stop reason:", stop_reason)
+
+    print("Errors:", len(errors))
+
+    return {
+        "raw_jobs": raw_jobs,
+        "search_metadata": metadata,
+        "tool_results": tool_results,
+        "search_errors": errors,
+        "pagination_requests":
+            pagination_requests,
+        "pagination_completed": True,
+        "pagination_stop_reason": stop_reason,
+        "status": (
+            "search_partially_completed"
+            if errors
+            else "search_completed"
+        )
     }
