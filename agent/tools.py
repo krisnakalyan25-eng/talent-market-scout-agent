@@ -1,0 +1,148 @@
+
+import requests
+
+from config import ADZUNA_APP_ID, ADZUNA_APP_KEY
+
+
+BASE_URL = "https://api.adzuna.com/v1/api"
+
+SUPPORTED_COUNTRIES = {
+    "in": "INR",
+    "us": "USD",
+    "gb": "GBP",
+    "ca": "CAD",
+    "au": "AUD"
+}
+
+
+def fetch_jobs(
+    role: str,
+    location: str,
+    country: str,
+    page: int = 1,
+    results_per_page: int = 20,
+    max_days_old: int = 30
+) -> dict:
+
+    if not ADZUNA_APP_ID or not ADZUNA_APP_KEY:
+        raise ValueError(
+            "Adzuna API credentials are missing."
+        )
+
+    if country not in SUPPORTED_COUNTRIES:
+        raise ValueError("Unsupported country.")
+
+    if not role.strip() or not location.strip():
+        raise ValueError("Role and location are required.")
+
+    if page < 1:
+        raise ValueError("Page must be at least 1.")
+
+    if not 1 <= results_per_page <= 50:
+        raise ValueError(
+            "Results per page must be between 1 and 50."
+        )
+
+    if max_days_old < 1:
+        raise ValueError("Posting age must be positive.")
+
+    url = f"{BASE_URL}/jobs/{country}/search/{page}"
+
+    params = {
+        "app_id": ADZUNA_APP_ID,
+        "app_key": ADZUNA_APP_KEY,
+        "what": role,
+        "where": location,
+        "results_per_page": results_per_page,
+        "max_days_old": max_days_old,
+        "content-type": "application/json"
+    }
+
+    try:
+
+        response = requests.get(
+            url,
+            params=params,
+            timeout=30
+        )
+
+    except requests.exceptions.Timeout:
+
+        raise RuntimeError(
+            "Adzuna API request timed out."
+        ) from None
+
+    except requests.exceptions.RequestException:
+
+        raise RuntimeError(
+            "Could not connect to Adzuna API."
+        ) from None
+
+    if response.status_code in (401, 403):
+        raise RuntimeError(
+            "Adzuna authentication or access failed."
+        )
+
+    if response.status_code == 429:
+        raise RuntimeError(
+            "Adzuna API rate limit reached."
+        )
+
+    if response.status_code >= 500:
+        raise RuntimeError(
+            "Adzuna server is temporarily unavailable."
+        )
+
+    if not response.ok:
+        raise RuntimeError(
+            f"Adzuna API error: {response.status_code}"
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise RuntimeError(
+            "Adzuna returned invalid JSON."
+        ) from None
+
+    if not isinstance(data, dict):
+        raise RuntimeError("Unexpected API response.")
+
+    if not isinstance(data.get("results"), list):
+        raise RuntimeError("Missing job results.")
+
+    jobs = []
+
+    for job in data["results"]:
+
+        jobs.append({
+            "id": job.get("id"),
+            "title": job.get("title"),
+            "company": (job.get("company") or {}).get(
+                "display_name"
+            ),
+            "location": (job.get("location") or {}).get(
+                "display_name"
+            ),
+            "description": job.get("description"),
+            "salary_min": job.get("salary_min"),
+            "salary_max": job.get("salary_max"),
+            "salary_is_predicted": job.get(
+                "salary_is_predicted"
+            ),
+            "currency": SUPPORTED_COUNTRIES[country],
+            "created": job.get("created"),
+            "url": job.get("redirect_url"),
+            "contract_type": job.get("contract_type"),
+            "source": "Adzuna"
+        })
+
+    return {
+        "role": role,
+        "location": location,
+        "country": country,
+        "page": page,
+        "total_available": data.get("count"),
+        "retrieved_count": len(jobs),
+        "jobs": jobs
+    }
