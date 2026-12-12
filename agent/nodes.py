@@ -1,6 +1,7 @@
 
 import json
-
+from agent.tools import search_jobs
+from pydantic import ValidationError
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import SystemMessage, HumanMessage
 from langgraph.types import interrupt
@@ -11,7 +12,8 @@ from agent.schemas import HiringRequest, SearchPlan
 from agent.prompts import (
     INTAKE_PROMPT,
     CLARIFICATION_PROMPT,
-    SEARCH_PLAN_PROMPT
+    SEARCH_PLAN_PROMPT,
+    TOOL_SELECTION_PROMPT
 )
 
 
@@ -35,6 +37,9 @@ planning_llm = llm.with_structured_output(
     SearchPlan
 )
 
+search_llm = llm.bind_tools(
+    [search_jobs]
+)
 
 
 
@@ -253,4 +258,290 @@ def unresolved_node(state: AgentState):
             "Essential hiring information remains "
             "unclear. Search was not performed."
         ]
+    }
+
+
+def select_search_tools_node(state: AgentState):
+
+    print("\n[NODE] LLM Tool Selection")
+
+    plan = state["search_plan"]
+
+    tool_calls = []
+    errors = []
+
+    for title in plan["title_variants"][:5]:
+
+        print("\nSelecting tool for:", title)
+
+        payload = {
+            "required_title": title,
+            "location": plan["location"],
+            "country": plan["country"],
+            "max_days_old": plan["max_days_old"],
+            "results_per_page": plan["results_per_page"],
+            "page": 1
+        }
+
+        messages = [
+            SystemMessage(
+                content=TOOL_SELECTION_PROMPT
+            ),
+            HumanMessage(
+                content=json.dumps(
+                    payload,
+                    ensure_ascii=False
+                )
+            )
+        ]
+
+        try:
+
+            response = search_llm.invoke(messages)
+
+            valid_calls = []
+
+            for call in response.tool_calls or []:
+
+                arguments = call.get("args", {})
+
+                role = arguments.get("role", "")
+
+                if (
+                    call.get("name") == "search_jobs"
+                    and isinstance(role, str)
+                    and role.strip().casefold()
+                    == title.strip().casefold()
+                ):
+
+                    valid_calls.append(call)
+
+            if valid_calls:
+
+                selected_call = valid_calls[0]
+
+                tool_calls.append(selected_call)
+
+                print(
+                    json.dumps(
+                        selected_call,
+                        indent=2,
+                        ensure_ascii=False
+                    )
+                )
+
+            else:
+
+                errors.append(
+                    f"No valid tool call for {title}."
+                )
+
+        except Exception as error:
+
+            print(
+                "Tool selection error:",
+                type(error).__name__
+            )
+
+            errors.append(
+                f"Tool selection failed for {title}."
+            )
+
+    print(
+        "\nTotal selected tool calls:",
+        len(tool_calls)
+    )
+
+    return {
+        "tool_calls": tool_calls,
+        "search_errors": errors,
+        "status": (
+            "tools_selected"
+            if tool_calls
+            else "tool_selection_failed"
+        )
+    }
+
+
+def execute_search_tools_node(state: AgentState):
+
+    print("\n[NODE] Execute Search Tools")
+
+    plan = state["search_plan"]
+
+    tool_calls = state.get("tool_calls", [])
+
+    raw_jobs = []
+
+    tool_results = []
+
+    search_metadata = []
+
+    errors = list(
+        state.get("search_errors", [])
+    )
+
+    allowed_titles = {
+        title.casefold(): title
+        for title in plan["title_variants"]
+    }
+
+    executed_titles = set()
+
+    successful_searches = 0
+
+    for call in tool_calls:
+
+        tool_name = call.get("name")
+
+        arguments = call.get("args", {})
+
+        if tool_name != "search_jobs":
+
+            errors.append(
+                "Unknown search tool requested."
+            )
+
+            continue
+
+        role = arguments.get("role", "")
+
+        if not isinstance(role, str):
+
+            errors.append("Invalid search role.")
+
+            continue
+
+        role_key = role.strip().casefold()
+
+        # Only allow approved search keywords.
+        if role_key not in allowed_titles:
+
+            errors.append(
+                f"Unapproved search title: {role}"
+            )
+
+            continue
+
+        # Prevent duplicate searches.
+        if role_key in executed_titles:
+
+            continue
+
+        executed_titles.add(role_key)
+
+        # Enforce the validated search plan.
+        safe_arguments = {
+            "role": allowed_titles[role_key],
+            "location": plan["location"],
+            "country": plan["country"],
+            "page": 1,
+            "results_per_page":
+                plan["results_per_page"],
+            "max_days_old":
+                plan["max_days_old"]
+        }
+
+        print(
+            "\nSearching:",
+            safe_arguments["role"]
+        )
+
+        try:
+
+            result = search_jobs.invoke(
+                safe_arguments
+            )
+
+        except (ValidationError, ValueError):
+
+            errors.append(
+                f"Invalid tool arguments for {role}."
+            )
+
+            continue
+
+        except Exception:
+
+            errors.append(
+                f"Tool execution failed for {role}."
+            )
+
+            continue
+
+        tool_results.append({
+            "tool_call_id": call.get("id"),
+            "tool_name": tool_name,
+            "arguments": safe_arguments,
+            "result": result
+        })
+
+        if not result.get("success"):
+
+            error_message = result.get(
+                "error",
+                "Unknown API error."
+            )
+
+            errors.append(
+                f"{role}: {error_message}"
+            )
+
+            print("Error:", error_message)
+
+            continue
+
+        successful_searches += 1
+
+        jobs = result.get("jobs", [])
+
+        raw_jobs.extend(jobs)
+
+        search_metadata.append({
+            "role": safe_arguments["role"],
+            "location": plan["location"],
+            "country": plan["country"],
+            "page": 1,
+            "total_available":
+                result.get("total_available"),
+            "retrieved_count": len(jobs)
+        })
+
+        print(
+            "API-reported matches:",
+            result.get("total_available")
+        )
+
+        print("Retrieved jobs:", len(jobs))
+
+    print("\n--- SEARCH COLLECTION SUMMARY ---")
+
+    print("Successful searches:", successful_searches)
+
+    print("Total raw postings:", len(raw_jobs))
+
+    print("Errors:", len(errors))
+
+    if successful_searches == 0:
+
+        status = "search_failed"
+
+    elif not raw_jobs:
+
+        status = "no_jobs_found"
+
+    elif errors:
+
+        status = "search_partially_completed"
+
+    else:
+
+        status = "search_completed"
+
+    return {
+        "raw_jobs": raw_jobs,
+        "tool_results": tool_results,
+        "search_metadata": search_metadata,
+        "search_errors": errors,
+        "status": status
     }

@@ -17,6 +17,10 @@ def main():
         }
     }
 
+    # --------------------------------
+    # 1. HIRING INTAKE
+    # --------------------------------
+
     user_request = input(
         "Enter your hiring request: "
     )
@@ -29,6 +33,10 @@ def main():
         initial_state,
         config=config
     )
+
+    # --------------------------------
+    # 2. CLARIFICATION LOOP
+    # --------------------------------
 
     while result.get("__interrupt__"):
 
@@ -57,22 +65,30 @@ def main():
             config=config
         )
 
+    # --------------------------------
+    # 3. FINAL HIRING DETAILS
+    # --------------------------------
+
     print("\n--- FINAL GRAPH STATE ---")
 
     print(
         "Original Request:",
-        result["user_request"]
+        result.get("user_request")
     )
 
     print("\nHiring Details:")
 
     print(
         json.dumps(
-            result["hiring_request"],
+            result.get("hiring_request", {}),
             indent=2,
             ensure_ascii=False
         )
     )
+
+    # --------------------------------
+    # 4. CLARIFICATION HISTORY
+    # --------------------------------
 
     print("\nClarification History:")
 
@@ -98,11 +114,76 @@ def main():
         result.get("assumptions", [])
     )
 
-    print("\nStatus:", result["status"])
+    print("\nStatus:", result.get("status"))
 
+    # --------------------------------
+    # 5. JOB SEARCH RESULTS
+    # --------------------------------
+
+    if "raw_jobs" in result:
+
+        raw_jobs = result["raw_jobs"]
+
+        print("\n--- JOB SEARCH RESULTS ---")
+
+        print(
+            "Total raw postings:",
+            len(raw_jobs)
+        )
+
+        print("\nSearch Metadata:")
+
+        for metadata in result.get(
+            "search_metadata", []
+        ):
+
+            print(
+                json.dumps(
+                    metadata,
+                    indent=2,
+                    ensure_ascii=False
+                )
+            )
+
+        print("\nSample Job Postings:")
+
+        for index, job in enumerate(
+            raw_jobs[:5],
+            start=1
+        ):
+
+            print(f"\nJob {index}")
+
+            print("Title:", job.get("title"))
+
+            print("Company:", job.get("company"))
+
+            print("Location:", job.get("location"))
+
+            print("Currency:", job.get("currency"))
+
+            print("Salary Min:", job.get("salary_min"))
+
+            print("Salary Max:", job.get("salary_max"))
+
+    else:
+
+        print("\nNo raw job postings found.")
+
+    # --------------------------------
+    # 6. SEARCH ERRORS
+    # --------------------------------
+
+    if result.get("search_errors"):
+
+        print("\n--- SEARCH ERRORS ---")
+
+        for error in result["search_errors"]:
+
+            print("-", error)
     if result.get("search_plan"):
 
-        print("\nSearch Plan:")
+        print("\n--- SEARCH PLAN ---")
 
         print(
             json.dumps(
@@ -111,7 +192,6 @@ def main():
                 ensure_ascii=False
             )
         )
-
 
 if __name__ == "__main__":
     main()
