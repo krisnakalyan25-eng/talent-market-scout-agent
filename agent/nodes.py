@@ -1,3 +1,6 @@
+from agent.recovery import recover, indexed_rows
+from agent.schemas import JobRelevanceDecision
+from agent.state import SkillWorker
 from agent.analysis import create_relevance_cache_key, analyze_demand, analyze_compensation
 from agent.analysis import (
     clear_location_match,
@@ -29,7 +32,7 @@ from agent.prompts import (
 
 llm = structured_llm = planning_llm = search_llm = relevance_llm = None
 if GOOGLE_API_KEY and GEMINI_MODEL:
-    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
+    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY, max_retries=1)
     structured_llm = llm.with_structured_output(HiringRequest)
     planning_llm = llm.with_structured_output(SearchPlan)
     search_llm = llm.bind_tools([search_jobs])
@@ -50,6 +53,20 @@ MAX_BROADENING_REQUESTS = 6
 
 MAX_TOTAL_RAW_POSTINGS = 900
 
+def extract_request(messages, label, errors):
+    def invoke(prompt):
+        result = HiringRequest.model_validate(structured_llm.invoke(prompt), strict=True)
+        if result.needs_clarification:
+            if not result.questions or not all(q.strip() for q in result.questions):
+                raise ValueError("Missing questions")
+        elif not all((value or "").strip() for value in (result.role, result.location)):
+            raise ValueError("Missing role or location")
+        return result.model_dump(mode="json")
+
+    return recover(label, messages, invoke, errors,
+                   "Supply role and location or ask 1-3 questions with needs_clarification true.")
+
+
 def intake_node(state: AgentState):
 
     print("\n[NODE] Intake")
@@ -59,14 +76,14 @@ def intake_node(state: AgentState):
         HumanMessage(content=state["user_request"])
     ]
 
-    try:
-        request = structured_llm.invoke(messages).model_dump(mode="json")
-    except Exception:
-        return {"status": "intake_failed",
+    errors = list(state.get("model_errors", []))
+    request = extract_request(messages, "intake", errors)
+    if request is None:
+        return {"status": "intake_failed", "model_errors": errors,
                 "search_errors": ["Gemini could not process intake."]}
 
     return {
-        "hiring_request": request,
+        "hiring_request": request, "model_errors": errors,
         "status": "intake_completed",
         "clarification_history": [],
         "clarification_attempts": 0,
@@ -84,6 +101,9 @@ def clarify_node(state: AgentState):
         "type": "clarification",
         "questions": questions
     })
+
+    if answers == {"action": "cancel"}:
+        return {"status": "cancelled"}
 
     history = state.get(
         "clarification_history", []
@@ -123,14 +143,14 @@ def resolve_clarification_node(state: AgentState):
         )
     ]
 
-    try:
-        request = structured_llm.invoke(messages).model_dump(mode="json")
-    except Exception:
-        return {"status": "clarification_failed",
+    errors = list(state.get("model_errors", []))
+    request = extract_request(messages, "clarification", errors)
+    if request is None:
+        return {"status": "clarification_failed", "model_errors": errors,
                 "search_errors": ["Gemini could not process clarification."]}
 
     return {
-        "hiring_request": request,
+        "hiring_request": request, "model_errors": errors,
         "status": "clarification_processed"
     }
 
@@ -154,9 +174,12 @@ def plan_search_node(state: AgentState):
         )
     ]
 
-    try:
+    errors = list(state.get("model_errors", []))
 
-        result = planning_llm.invoke(messages)
+    def prepare(prompt):
+        result = SearchPlan.model_validate(planning_llm.invoke(prompt), strict=True)
+        if not all(t.strip() for t in result.title_variants) or not result.currency.strip():
+            raise ValueError("Empty fields")
 
         plan = result.model_dump(mode="json")
 
@@ -237,7 +260,8 @@ def plan_search_node(state: AgentState):
         )
 
         return {
-            "search_plan": plan,
+            "search_plan": plan, "proposed_plan": plan, "approval_status": "pending",
+            "model_errors": errors,
             "assumptions": (
                 state.get("assumptions", [])
                 + assumptions
@@ -245,22 +269,10 @@ def plan_search_node(state: AgentState):
             "status": "search_plan_created"
         }
 
-    except Exception as error:
-
-        print(
-            "Search planning failed:",
-            type(error).__name__
-        )
-
-        return {
-            "status": "search_planning_failed",
-            "assumptions": (
-                state.get("assumptions", [])
-                + [
-                    "Unable to generate a valid search plan."
-                ]
-            )
-        }
+    return recover("Planning", messages, prepare, errors,
+                   "Return a valid SearchPlan with supported country, currency and nonempty titles.") or {
+        "status": "search_planning_failed", "model_errors": errors,
+        "search_errors": ["Unable to generate a valid search plan."]}
 
 
 def unresolved_node(state: AgentState):
@@ -284,6 +296,7 @@ def select_search_tools_node(state: AgentState):
 
     tool_calls = []
     errors = []
+    failures = list(state.get("model_errors", []))
 
     for title in plan["title_variants"][:5]:
 
@@ -310,57 +323,31 @@ def select_search_tools_node(state: AgentState):
             )
         ]
 
-        try:
+        def select(prompt):
+            response = search_llm.invoke(prompt)
+            calls = response.tool_calls
+            if (not isinstance(calls, list) or len(calls) != 1
+                    or calls[0].get("name") != "search_jobs"
+                    or isinstance(getattr(response, "invalid_tool_calls", None), list)
+                    and response.invalid_tool_calls):
+                raise ValueError("Invalid tool")
+            call = calls[0]
+            args = call["args"]
+            expected = {k: v for k, v in payload.items() if k != "required_title"}
+            expected["role"] = title
+            if (not isinstance(args, dict) or args.get("role") != title or
+                    any(k not in expected or type(v) is not type(expected[k]) or v != expected[k] for k, v in args.items())):
+                raise ValueError("Tool arguments conflict with the approved plan")
+            return {"name": "search_jobs", "args": expected, "id": call.get("id")}
 
-            response = search_llm.invoke(messages)
-
-            valid_calls = []
-
-            for call in response.tool_calls or []:
-
-                arguments = call.get("args", {})
-
-                role = arguments.get("role", "")
-
-                if (
-                    call.get("name") == "search_jobs"
-                    and isinstance(role, str)
-                    and role.strip().casefold()
-                    == title.strip().casefold()
-                ):
-
-                    valid_calls.append(call)
-
-            if valid_calls:
-
-                selected_call = valid_calls[0]
-
-                tool_calls.append(selected_call)
-
-                print(
-                    json.dumps(
-                        selected_call,
-                        indent=2,
-                        ensure_ascii=False
-                    )
-                )
-
-            else:
-
-                errors.append(
-                    f"No valid tool call for {title}."
-                )
-
-        except Exception as error:
-
-            print(
-                "Tool selection error:",
-                type(error).__name__
-            )
-
-            errors.append(
-                f"Tool selection failed for {title}."
-            )
+        call = recover("Tool selection", messages, select, failures,
+                       "Call search_jobs once. Pass required_title as role and preserve the other arguments.")
+        if call:
+            tool_calls.append(call)
+        else:
+            errors.append(f"Tool selection failed for {title}.")
+            if "provider access" in failures[-1]:
+                break
 
     print(
         "\nTotal selected tool calls:",
@@ -368,7 +355,7 @@ def select_search_tools_node(state: AgentState):
     )
 
     return {
-        "tool_calls": tool_calls,
+        "tool_calls": tool_calls, "model_errors": failures,
         "search_errors": errors,
         "status": (
             "tools_selected"
@@ -954,11 +941,16 @@ def filter_relevant_jobs_node(state: AgentState):
 
         print("Batch size:", len(batch))
 
+        if any("provider access or quota" in error for error in relevance_errors):
+            for job in batch:
+                record_decision(job, {"relevance": "uncertain",
+                                      "reason": "Model unavailable"}, "fallback")
+            continue
         try:
 
             decisions = classify_relevance_batch(
                 batch,
-                plan
+                plan, relevance_errors
             )
 
         except Exception as error:
@@ -999,7 +991,7 @@ def filter_relevant_jobs_node(state: AgentState):
             )
 
             # Don't persist invalid positive evidence across broadening passes.
-            if decision["reason"] not in ("Missing primary duty evidence",
+            if decision["reason"] not in ("Classification failed", "Missing primary duty evidence",
                                           "Unverified primary duty evidence"):
                 cache[key] = decision
 
@@ -1083,7 +1075,7 @@ def filter_relevant_jobs_node(state: AgentState):
 
 def classify_relevance_batch(
     jobs: list[dict],
-    plan: dict
+    plan: dict, errors=None
 ) -> dict:
 
     if not jobs:
@@ -1125,24 +1117,15 @@ def classify_relevance_batch(
         )
     ]
 
-    result = relevance_llm.invoke(messages)
-
+    rows = indexed_rows("Relevance", messages, relevance_llm.invoke, JobRelevanceDecision,
+                        "decisions", "posting_index", range(len(jobs)),
+                        errors if errors is not None else [])
     decisions = {}
-
-    for decision in result.decisions:
-
-        index = decision.posting_index
-
-        if not 0 <= index < len(jobs):
-            raise ValueError(
-                "Invalid posting index."
-            )
-
-        if index in decisions:
-            raise ValueError(
-                "Duplicate posting decision."
-            )
-
+    for index in range(len(jobs)):
+        decision = rows.get(index)
+        if decision is None:
+            decisions[index] = {"relevance": "uncertain", "reason": "Classification failed"}
+            continue
         if decision.relevance == "relevant":
             posting = payload["postings"][index]
             problem = None
@@ -1160,13 +1143,8 @@ def classify_relevance_batch(
             "reason": decision.reason
         }
 
-    if len(decisions) != len(jobs):
-        raise ValueError(
-            "Missing posting decisions."
-        )
-
     print("Relevance batch: model positives",
-          sum(item.relevance == "relevant" for item in result.decisions),
+          sum(item.relevance == "relevant" for item in rows.values()),
           "validated positives",
           sum(item["relevance"] == "relevant" for item in decisions.values()))
     return decisions
@@ -1181,7 +1159,8 @@ def broaden_search_node(state: AgentState):
         "broadening_attempts", 0
     )
 
-    if attempts >= MAX_BROADENING_ATTEMPTS:
+    windows = [day for day in BROADENING_WINDOWS if day > plan["max_days_old"]]
+    if attempts >= min(len(windows), MAX_BROADENING_ATTEMPTS):
 
         return {
             "status": "broadening_limit_reached"
@@ -1192,7 +1171,7 @@ def broaden_search_node(state: AgentState):
         plan["max_days_old"]
     )
 
-    new_days = BROADENING_WINDOWS[attempts]
+    new_days = windows[attempts]
 
     attempt_number = attempts + 1
 
@@ -1499,9 +1478,14 @@ def analyze_compensation_node(state: AgentState):
         state["relevant_jobs"], state["search_plan"]["currency"])}
 
 
+def skill_worker_node(state: SkillWorker):
+    from agent.report import extract_batch
+    return {"skill_results": [extract_batch(state, llm)]}
+
+
 def analyze_skills_node(state: AgentState):
-    from agent.report import analyze_skills
-    return {"skills_analysis": analyze_skills(state["relevant_jobs"], llm)}
+    from agent.report import merge_skills
+    return {"skills_analysis": merge_skills(state["relevant_jobs"], state.get("skill_results", []))}
 
 
 def generate_market_brief_node(state: AgentState):

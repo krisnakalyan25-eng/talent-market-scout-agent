@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 from agent.nodes import llm
 from agent.report import MarketBrief, write_brief
@@ -9,7 +10,30 @@ from langgraph.types import Command
 from agent.graph import build_graph
 
 
+def approval_input(payload):
+    print(json.dumps(payload["plan"], indent=2, ensure_ascii=False))
+    if payload["error"]:
+        print(payload["error"])
+    choice = input("Approve, edit or cancel? [a/e/c] ").strip().lower()
+    action = {"a": "approve", "e": "edit", "c": "cancel"}.get(choice, choice)
+    if action != "edit":
+        return {"action": action}
+    edits = {}
+    titles = input("Titles separated by commas (blank keeps current): ").strip()
+    if titles:
+        edits["title_variants"] = [t.strip() for t in titles.split(",")]
+    for field in ("max_days_old", "target_count", "results_per_page"):
+        value = input(f"{field} (blank keeps current): ").strip()
+        if value:
+            edits[field] = int(value) if value.isdecimal() and len(value) <= 4 else value
+    return {"action": "edit", "edits": edits}
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--auto-approve", action="store_true", help="Accept the proposed plan without editing")
+    parser.add_argument("--request", help="Hiring request instead of interactive input")
+    args = parser.parse_args()
 
     if llm is None:
         print("Configure GOOGLE_API_KEY and GEMINI_MODEL before running the CLI.")
@@ -26,16 +50,16 @@ def main():
     # 1. HIRING INTAKE
     # --------------------------------
 
-    user_request = input(
+    user_request = (args.request if args.request is not None else input(
         "Enter your hiring request: "
-    ).strip()
+    )).strip()
 
     if not user_request:
         print("Hiring request cannot be empty.")
         return
 
     initial_state = {
-        "user_request": user_request
+        "user_request": user_request, "auto_approve": args.auto_approve
     }
 
     result = graph.invoke(
@@ -44,7 +68,7 @@ def main():
     )
 
     # --------------------------------
-    # 2. CLARIFICATION LOOP
+    # 2. CLARIFICATION AND PLAN APPROVAL
     # --------------------------------
 
     while result.get("__interrupt__"):
@@ -53,6 +77,9 @@ def main():
             "__interrupt__"
         ][0].value
 
+        if interrupt_data["type"] == "plan_approval":
+            result = graph.invoke(Command(resume=approval_input(interrupt_data)), config=config)
+            continue
         questions = interrupt_data["questions"]
 
         print("\n--- CLARIFICATION REQUIRED ---")

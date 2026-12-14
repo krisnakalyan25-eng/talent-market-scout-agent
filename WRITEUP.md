@@ -1,23 +1,21 @@
-# Talent Market Scout Agent
+# TalentScout AI | Technical write-up
 
-## Design and evidence
+## Why the workflow pauses
 
-A recruiter asking for an “Engineer in Texas” has left two decisions open. Searching immediately would combine unrelated occupations and locations. I used a Python LangGraph workflow to resolve those decisions before spending requests on job collection. Typed state carries the request, answers, plan, posting sets and analysis between nodes. Gemini handles language interpretation through LangChain and Pydantic contracts. Python owns the collection limits, evidence checks, statistics and final validation. This separation lets the same evidence drive JSON and Markdown output.
+"Engineer in Texas" could describe several professions and markets. A Streamlit dashboard and CLI share a typed LangGraph workflow. Gemini extracts hiring requirements through Pydantic schemas. An ambiguous request triggers clarification. The second pause lets the recruiter approve, edit search controls or cancel before Adzuna collection. Both use `interrupt()` and `Command(resume=...)` on the same MemorySaver thread. A restart loses checkpoints.
 
-## Human input and recovery
+## From request to evidence
 
-When role or geography is ambiguous, the graph calls `interrupt()`. The CLI collects answers and sends `Command(resume=answers)` with the same thread ID. MemorySaver restores the checkpoint. The Austin run resolved specialization and city in one round. After two unresolved rounds the graph stops. In-memory checkpoints support a running session but disappear when the process exits.
+Python validates Gemini's tool selections against the approved plan, paginates Adzuna results and deduplicates by ID or detailed job content. Rules check obvious occupation and location matches. Gemini reviews ambiguous cases in batches. Positive classifications require supporting text. Caching reduces repeated work as the window expands twice, but can preserve mistakes.
 
-The agent validates proposed tool calls against the confirmed plan before querying Adzuna. It retries transient failures with exponential waits and stops further searches on authentication or rate-limit errors. Partial successes remain usable. Complete collection failure suppresses the brief. Failed skill batches are counted separately, and unsuccessful structured synthesis triggers a labeled deterministic fallback.
+Python calculates demand and salary quartiles from comparable range midpoints. LangGraph `Send` distributes groups of ten descriptions. Workers validate skill mentions against excerpts. A reducer collects results and an ordered merge counts each normalized skill once per ad. One Pydantic market brief drives JSON and Markdown. Structured operations allow at most two attempts. Valid partial rows survive, missing decisions stay uncertain and synthesis has a deterministic fallback.
 
-## Trade-offs observed in two runs
+## What the final Austin run showed
 
-Both searches expanded from 30 to 60 to 90 days without changing geography. Bangalore returned 69 relevant advertisements from 58 identified employers, 31 short of the target. Austin returned 72 from 48 employers, 28 short. Of Austin’s 294 unique postings, 162 remained uncertain. Excluding them reduces unsupported matches but can also omit suitable jobs. Truncated descriptions, ambiguous titles and incomplete location data can prevent verification. The saved aggregates cannot isolate each cause.
+The [final brief](samples/final_austin/brief.md) covers Software Engineer in Austin. Over 90 days, 566 ads yielded 254 unique records. Of these, 84 were relevant across 55 employers, 25 were rejected and 145 remained uncertain. Gemini HTTP 503 errors exhausted three relevance operations. All affected skill batches recovered. Nine batches peaked at two concurrent workers. Total verification took 101.78 seconds.
 
-Clear occupational and geographic matches reduce model calls. Ambiguous positive decisions require a supporting excerpt. A real excerpt can still describe a secondary duty. Caching avoids repeating successful decisions during broadening, although it can also preserve classification errors.
+All 84 ads were processed. Only 57 (67.86%) contained validated skills. Review found zero occupational titles among 100 labels covering 139 mentions. None of 46 pay disclosures had verified periods. The brief withheld a salary band. The 16-ad shortfall and uncertain matches limit confidence. Job ads measure advertised demand, leaving candidate supply unknown.
 
-Bangalore had eight pay disclosures and Austin had 39. All lacked verified salary periods. Austin also had 33 predicted salaries, which were excluded from employer disclosures. Neither sample supported comparable percentiles or a recommended band. Every relevant description was processed for skills, but imperfect synonym normalization can split equivalent terms. Both outlooks were Competitive with Low confidence. Advertisements measure employer activity. Candidate supply was never measured.
+## Operation and next steps
 
-## With more time
-
-I would label a stratified sample of accepted, rejected and uncertain ads, starting with Austin, to measure errors and refine thresholds. I would also validate salary periods against provider metadata, maintain a reviewed skill vocabulary and introduce durable checkpoints with retention limits for hiring inputs.
+Public live access uses server credentials. Defaults cap starts at two per session and ten per UTC day per process, with two concurrent executions. The offline suite passed 117 tests. The dashboard preserves historical Bangalore and Austin samples. I would next label uncertain ads to measure missed matches, review skill synonyms and verify salary periods at source.

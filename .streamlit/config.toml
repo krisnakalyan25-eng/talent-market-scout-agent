@@ -1,0 +1,31 @@
+[global]
+developmentMode = false
+
+[server]
+port = 8501
+
+[browser]
+serverPort = 8501
+gatherUsageStats = false
+
+[logger]
+level = "info"
+
+[theme]
+base = "light"
+primaryColor = "#215CE5"
+backgroundColor = "#F5F7FC"
+secondaryBackgroundColor = "#EDF2FC"
+textColor = "#132947"
+borderColor = "#DCE4F0"
+baseRadius = "large"
+buttonRadius = "large"
+showWidgetBorder = true
+font = "sans"
+
+[theme.sidebar]
+backgroundColor = "#102441"
+secondaryBackgroundColor = "#1C365A"
+textColor = "#F3F7FF"
+primaryColor = "#326AEB"
+borderColor = "#30496B"

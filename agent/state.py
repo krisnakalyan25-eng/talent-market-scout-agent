@@ -1,3 +1,5 @@
+import operator
+from typing import Annotated, Literal
 
 from typing import TypedDict, NotRequired
 
@@ -11,9 +13,36 @@ class SkillsAnalysis(TypedDict):
     missing: int
     errors: list[str]
     coverage_pct: float
+    with_skills: int
+    skill_coverage_pct: float
+    empty_responses: int
+    filtered_empty: int
+    truncated: int
+
+
+class SkillWorker(TypedDict):
+    batch_id: int
+    rows: list[tuple[int, str]]
+    excluded: NotRequired[dict[int, list[str]]]
+
+
+class SkillResult(TypedDict):
+    batch_id: int
+    mentions: dict[int, list[str]]
+    empty_indices: list[int]
+    failed: list[int]
+    errors: list[str]
 
 
 class AgentState(TypedDict):
+    auto_approve: NotRequired[bool]
+    proposed_plan: NotRequired[dict]
+    approved_plan: NotRequired[dict]
+    plan_edits: NotRequired[dict]
+    approval_status: NotRequired[Literal["pending", "approved", "edited", "auto_approved", "cancelled", "invalid"]]
+    model_errors: NotRequired[list[str]]
+    skill_results: Annotated[NotRequired[list[SkillResult]], operator.add]
+
 
     user_request: str
 

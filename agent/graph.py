@@ -1,3 +1,6 @@
+from langgraph.types import Send
+from agent.approval import approve_plan_node
+from agent.report import skill_batches
 
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -5,6 +8,8 @@ from langgraph.checkpoint.memory import MemorySaver
 from agent.state import AgentState
 
 from agent.nodes import (
+    BROADENING_WINDOWS,
+    skill_worker_node,
     intake_node,
     clarify_node,
     resolve_clarification_node,
@@ -67,7 +72,7 @@ def route_after_planning(state: AgentState):
         and state.get("search_plan")
     ):
 
-        return "select_search_tools"
+        return "approve_plan"
 
     return "end"
 
@@ -136,7 +141,8 @@ def route_after_filtering(state: AgentState):
         "broadening_attempts", 0
     )
 
-    if attempts >= MAX_BROADENING_ATTEMPTS:
+    initial = state.get("search_plan", {}).get("max_days_old", 30)
+    if attempts >= min(MAX_BROADENING_ATTEMPTS, sum(d > initial for d in BROADENING_WINDOWS)):
 
         return "finalize_collection"
 
@@ -147,9 +153,21 @@ def route_after_filtering(state: AgentState):
 # 6. BUILD GRAPH
 # --------------------------------
 
-def build_graph():
+def dispatch_skills(state: AgentState):
+    if not state.get("collection_completed"):
+        return END
+    return [Send("skill_worker", batch) for batch in skill_batches(state["relevant_jobs"])] or "analyze_skills"
+
+
+def build_graph(max_concurrency: int = 2):
+    if max_concurrency not in (1, 2, 3):
+        raise ValueError("Choose 1 to 3 workers")
 
     builder = StateGraph(AgentState)
+    builder.add_node("approve_plan", approve_plan_node)
+    builder.add_conditional_edges("approve_plan", lambda s:
+        "select_search_tools" if s["status"] == "plan_approved" else END,
+        ["select_search_tools", END])
 
     # --------------------------------
     # REGISTER ALL NODES
@@ -241,10 +259,9 @@ def build_graph():
         intake_routes
     )
 
-    builder.add_edge(
-        "clarify",
-        "resolve_clarification"
-    )
+    builder.add_conditional_edges("clarify", lambda s:
+        END if s["status"] == "cancelled" else "resolve_clarification",
+        ["resolve_clarification", END])
 
     builder.add_conditional_edges(
         "resolve_clarification",
@@ -260,7 +277,7 @@ def build_graph():
         "plan_search",
         route_after_planning,
         {
-            "select_search_tools": "select_search_tools",
+            "approve_plan": "approve_plan",
             "end": END
         }
     )
@@ -333,11 +350,10 @@ def build_graph():
     builder.add_edge("analyze_demand", "analyze_compensation")
     builder.add_node("analyze_skills", analyze_skills_node)
     builder.add_node("generate_market_brief", generate_market_brief_node)
-    builder.add_conditional_edges(
-        "analyze_compensation",
-        lambda state: "analyze_skills" if state.get("collection_completed") else END,
-        ["analyze_skills", END],
-    )
+    builder.add_node("skill_worker", skill_worker_node)
+    builder.add_conditional_edges("analyze_compensation", dispatch_skills,
+                                  ["skill_worker", "analyze_skills", END])
+    builder.add_edge("skill_worker", "analyze_skills")
     builder.add_edge("analyze_skills", "generate_market_brief")
     builder.add_edge("generate_market_brief", END)
 
@@ -352,4 +368,4 @@ def build_graph():
 
     memory = MemorySaver()
 
-    return builder.compile(checkpointer=memory).with_config(recursion_limit=40)
+    return builder.compile(checkpointer=memory).with_config(recursion_limit=40, max_concurrency=max_concurrency)

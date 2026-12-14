@@ -10,6 +10,23 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def block_network(monkeypatch):
-    def blocked(*args, **kwargs):
+    import socket
+    original = socket.socket.connect
+
+    def blocked(sock, address):
+        # asyncio creates a loopback socket pair on Windows for Streamlit AppTest.
+        if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+            return original(sock, address)
         raise AssertionError("Offline test attempted network access")
     monkeypatch.setattr("socket.socket.connect", blocked)
+
+@pytest.fixture(autouse=True)
+def usage_limits(monkeypatch):
+    from agent import web_session
+
+    for key in ("SCOUT_LIVE_ENABLED", "SCOUT_MAX_SESSION_RUNS", "SCOUT_MAX_DAILY_RUNS",
+                "SCOUT_MAX_CONCURRENT", "SCOUT_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    usage = web_session.Usage()
+    monkeypatch.setattr(web_session, "USAGE", usage)
+    return usage

@@ -1,4 +1,5 @@
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
+from agent.recovery import valid_batch_rows
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -103,7 +104,7 @@ class JobRelevanceDecision(BaseModel):
     )
 
     posting_index: int = Field(
-        ge=0,
+        strict=True, ge=0,
         description="Index of the job posting in the batch"
     )
 
@@ -122,3 +123,8 @@ class JobRelevanceDecision(BaseModel):
 class JobRelevanceBatch(BaseModel):
 
     decisions: list[JobRelevanceDecision]
+
+    @field_validator("decisions", mode="before")
+    @classmethod
+    def keep_valid(cls, rows):
+        return valid_batch_rows(rows, JobRelevanceDecision)

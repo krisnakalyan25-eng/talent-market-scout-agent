@@ -113,7 +113,7 @@ def test_graph(monkeypatch, mode):
         monkeypatch.setattr(graph_module, name, track(getattr(graph_module, name)))
     graph = build_graph()
     config = {"configurable": {"thread_id": mode}}
-    result = graph.invoke({"user_request": "Analyst"}, config)
+    result = graph.invoke({"user_request": "Analyst", "auto_approve": True}, config)
     for _ in range(2):
         if result.get("__interrupt__"):
             result = graph.invoke(Command(resume=["London"]), config)
