@@ -1,5 +1,15 @@
 # TalentScout AI | Talent Market Scout Agent
+## Live Demo
 
+- [Launch TalentScout AI](https://talent-market-scout-agent-auqycjkcwtjj3hxwhkktxd.streamlit.app/)
+- [GitHub Repository](https://github.com/krisnakalyan25-eng/talent-market-scout-agent)
+
+The deployed application supports live talent market analysis,
+human-in-the-loop clarification, search plan approval,
+interactive market insights, and JSON/Markdown report downloads.
+
+Live analysis is subject to provider availability and application
+usage limits. Sample reports are available without API calls.
 Turn a hiring request into a market brief backed by job advertisements. A recruiter can see which employers are advertising, what skills appear in the sample and whether the pay evidence supports a salary band. The agent asks for missing details before searching. A shortfall is reported openly so that a small or incomplete sample is easy to spot.
 
 ## Final Austin verification
