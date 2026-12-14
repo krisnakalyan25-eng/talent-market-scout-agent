@@ -193,6 +193,48 @@ def main():
             result.get("pagination_stop_reason")
         )
     # --------------------------------
+# DATA PROCESSING RESULTS
+# --------------------------------
+
+    if result.get("processing_summary"):
+
+        print("\n--- FINAL DATA PROCESSING RESULTS ---")
+
+        print(
+            json.dumps(
+                result["processing_summary"],
+                indent=2,
+                ensure_ascii=False
+            )
+        )
+
+        print("\n--- SAMPLE RELEVANT JOBS ---")
+
+    for index, job in enumerate(
+        result.get("relevant_jobs", [])[:10],
+        start=1
+    ):
+
+        print(f"\nJob {index}")
+
+        print("Title:", job.get("title"))
+
+        print("Company:", job.get("company"))
+
+        print("Location:", job.get("location"))
+
+    print("\n--- SAMPLE REJECTED JOBS ---")
+
+    for job in result.get(
+        "rejected_jobs", []
+    )[:5]:
+
+        print(
+            job.get("title"),
+            "-",
+            job.get("company")
+        )
+    # --------------------------------
     # 6. SEARCH ERRORS
     # --------------------------------
 

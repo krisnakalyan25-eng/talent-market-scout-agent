@@ -27,9 +27,24 @@ class AgentState(TypedDict):
     search_errors: NotRequired[list[str]]
 
     search_metadata: NotRequired[list[dict]]
-    
+
     pagination_requests: NotRequired[int]
 
     pagination_completed: NotRequired[bool]
 
     pagination_stop_reason: NotRequired[str]
+    unique_jobs: NotRequired[list[dict]]
+
+    relevant_jobs: NotRequired[list[dict]]
+
+    rejected_jobs: NotRequired[list[dict]]
+
+    duplicate_count: NotRequired[int]
+
+    irrelevant_count: NotRequired[int]
+
+    relevant_count: NotRequired[int]
+
+    target_reached: NotRequired[bool]
+
+    processing_summary: NotRequired[dict]

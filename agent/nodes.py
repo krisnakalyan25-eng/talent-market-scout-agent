@@ -1,4 +1,8 @@
 
+from agent.analysis import (
+    deduplicate_jobs,
+    filter_relevant_jobs
+)
 import json
 from agent.tools import search_jobs
 from pydantic import ValidationError
@@ -763,5 +767,104 @@ def paginate_jobs_node(state: AgentState):
             "search_partially_completed"
             if errors
             else "search_completed"
+        )
+    }
+
+def deduplicate_jobs_node(state: AgentState):
+
+    print("\n[NODE] Deduplicate Jobs")
+
+    raw_jobs = state.get("raw_jobs", [])
+
+    unique_jobs, duplicate_count = (
+        deduplicate_jobs(raw_jobs)
+    )
+
+    print("Raw postings:", len(raw_jobs))
+
+    print("Duplicates removed:", duplicate_count)
+
+    print("Unique postings:", len(unique_jobs))
+
+    return {
+        "unique_jobs": unique_jobs,
+        "duplicate_count": duplicate_count,
+        "status": "deduplication_completed"
+    }
+
+def filter_relevant_jobs_node(state: AgentState):
+
+    print("\n[NODE] Filter Relevant Jobs")
+
+    unique_jobs = state.get("unique_jobs", [])
+
+    plan = state["search_plan"]
+
+    title_variants = plan["title_variants"]
+
+    relevant_jobs, rejected_jobs = (
+        filter_relevant_jobs(
+            unique_jobs,
+            title_variants
+        )
+    )
+
+    relevant_count = len(relevant_jobs)
+
+    irrelevant_count = len(rejected_jobs)
+
+    target_count = plan["target_count"]
+
+    target_reached = (
+        relevant_count >= target_count
+    )
+
+    processing_summary = {
+        "raw_count": len(
+            state.get("raw_jobs", [])
+        ),
+        "duplicate_count": state.get(
+            "duplicate_count", 0
+        ),
+        "unique_count": len(unique_jobs),
+        "irrelevant_count": irrelevant_count,
+        "relevant_count": relevant_count,
+        "target_count": target_count,
+        "target_reached": target_reached
+    }
+
+    print("\n--- DATA PROCESSING SUMMARY ---")
+
+    print(
+        "Raw postings:",
+        processing_summary["raw_count"]
+    )
+
+    print(
+        "Duplicates removed:",
+        processing_summary["duplicate_count"]
+    )
+
+    print("Unique postings:", len(unique_jobs))
+
+    print("Irrelevant postings:", irrelevant_count)
+
+    print("Relevant postings:", relevant_count)
+
+    print("Target postings:", target_count)
+
+    print("Target reached:", target_reached)
+
+    return {
+        "relevant_jobs": relevant_jobs,
+        "rejected_jobs": rejected_jobs,
+        "irrelevant_count": irrelevant_count,
+        "relevant_count": relevant_count,
+        "target_reached": target_reached,
+        "processing_summary": processing_summary,
+        "status": (
+            "target_reached"
+            if target_reached
+            else "insufficient_relevant_jobs"
         )
     }

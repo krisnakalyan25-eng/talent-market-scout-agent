@@ -12,7 +12,9 @@ from agent.nodes import (
     unresolved_node,
     select_search_tools_node,
     execute_search_tools_node,
-    paginate_jobs_node
+    paginate_jobs_node,
+    deduplicate_jobs_node,
+    filter_relevant_jobs_node
 )
 
 
@@ -38,7 +40,6 @@ def route_after_intake(state: AgentState):
         return "clarify"
 
     if not request["role"] or not request["location"]:
-
         return "unresolved"
 
     return "plan_search"
@@ -54,7 +55,6 @@ def route_after_planning(state: AgentState):
         state.get("status") == "search_plan_created"
         and state.get("search_plan")
     ):
-
         return "select_search_tools"
 
     return "end"
@@ -70,20 +70,18 @@ def route_after_tool_selection(state: AgentState):
         state.get("status") == "tools_selected"
         and state.get("tool_calls")
     ):
-
         return "execute_search_tools"
 
     return "end"
 
 
 # --------------------------------
-# 4. SEARCH ROUTING
+# 4. SEARCH EXECUTION ROUTING
 # --------------------------------
 
 def route_after_search(state: AgentState):
 
     if state.get("raw_jobs"):
-
         return "paginate_jobs"
 
     return "end"
@@ -141,6 +139,16 @@ def build_graph():
         paginate_jobs_node
     )
 
+    builder.add_node(
+        "deduplicate_jobs",
+        deduplicate_jobs_node
+    )
+
+    builder.add_node(
+        "filter_relevant_jobs",
+        filter_relevant_jobs_node
+    )
+
     # --------------------------------
     # INITIAL EDGE
     # --------------------------------
@@ -151,7 +159,7 @@ def build_graph():
     )
 
     # --------------------------------
-    # INTAKE ROUTING
+    # INTAKE AND CLARIFICATION ROUTING
     # --------------------------------
 
     intake_routes = {
@@ -165,10 +173,6 @@ def build_graph():
         route_after_intake,
         intake_routes
     )
-
-    # --------------------------------
-    # CLARIFICATION ROUTING
-    # --------------------------------
 
     builder.add_edge(
         "clarify",
@@ -221,11 +225,25 @@ def build_graph():
     )
 
     # --------------------------------
-    # ENDING POINTS
+    # DATA PROCESSING EDGES
     # --------------------------------
 
     builder.add_edge(
         "paginate_jobs",
+        "deduplicate_jobs"
+    )
+
+    builder.add_edge(
+        "deduplicate_jobs",
+        "filter_relevant_jobs"
+    )
+
+    # --------------------------------
+    # ENDING POINTS
+    # --------------------------------
+
+    builder.add_edge(
+        "filter_relevant_jobs",
         END
     )
 
