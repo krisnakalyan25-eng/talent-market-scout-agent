@@ -1,4 +1,4 @@
-
+from agent.analysis import create_relevance_cache_key
 from agent.analysis import (
     deduplicate_jobs,
     filter_relevant_jobs
@@ -59,6 +59,14 @@ MAX_PAGES_PER_TITLE = 3
 MAX_PAGINATION_REQUESTS = 6
 
 MAX_RAW_POSTINGS = 300
+
+MAX_BROADENING_ATTEMPTS = 2
+
+BROADENING_WINDOWS = [60, 90]
+
+MAX_BROADENING_REQUESTS = 6
+
+MAX_TOTAL_RAW_POSTINGS = 900
 
 def intake_node(state: AgentState):
 
@@ -564,27 +572,17 @@ def execute_search_tools_node(state: AgentState):
     }
 
 
+
 def paginate_jobs_node(state: AgentState):
 
     print("\n[NODE] Pagination")
 
     plan = state["search_plan"]
 
-    raw_jobs = list(
-        state.get("raw_jobs", [])
-    )
-
-    metadata = list(
-        state.get("search_metadata", [])
-    )
-
-    tool_results = list(
-        state.get("tool_results", [])
-    )
-
-    errors = list(
-        state.get("search_errors", [])
-    )
+    raw_jobs = list(state.get("raw_jobs", []))
+    metadata = list(state.get("search_metadata", []))
+    tool_results = list(state.get("tool_results", []))
+    errors = list(state.get("search_errors", []))
 
     page_size = plan["results_per_page"]
 
@@ -597,32 +595,26 @@ def paginate_jobs_node(state: AgentState):
 
     stop_reason = "Available pages exhausted."
 
-    pagination_completed = True
-
     initial_searches = list(metadata)
 
-    # --------------------------------
-    # CHECK EXISTING RATE LIMIT ERRORS
-    # --------------------------------
+    def fatal_error():
 
-    if any(
-        "rate limit" in error.lower()
-        for error in errors
-    ):
-
-        return {
-            "pagination_requests": 0,
-            "pagination_completed": False,
-            "pagination_stop_reason":
-                "API rate limit reached.",
-            "status": "search_partially_completed"
-        }
-
-    # --------------------------------
-    # PAGINATE EACH SEARCH TITLE
-    # --------------------------------
+        return any(
+            message in error.lower()
+            for error in errors
+            for message in [
+                "rate limit",
+                "authentication",
+                "access failed"
+            ]
+        )
 
     for search in initial_searches:
+
+        if fatal_error():
+
+            stop_reason = "API access or rate limit failure."
+            break
 
         role = search["role"]
 
@@ -643,28 +635,15 @@ def paginate_jobs_node(state: AgentState):
 
             if len(raw_jobs) >= raw_target:
 
-                stop_reason = (
-                    "Raw collection target reached."
-                )
-
+                stop_reason = "Raw collection target reached."
                 break
 
-            if (
-                pagination_requests
-                >= MAX_PAGINATION_REQUESTS
-            ):
+            if pagination_requests >= MAX_PAGINATION_REQUESTS:
 
-                stop_reason = (
-                    "Pagination request limit reached."
-                )
-
+                stop_reason = "Pagination request limit reached."
                 break
 
-            if (
-                (page - 1) * page_size
-                >= total_available
-            ):
-
+            if (page - 1) * page_size >= total_available:
                 break
 
             arguments = {
@@ -677,37 +656,22 @@ def paginate_jobs_node(state: AgentState):
             }
 
             print(f"\nSearching: {role}")
-            print(f"Page: {page}")
+            print("Page:", page)
 
             pagination_requests += 1
 
-            # --------------------------------
-            # EXECUTE PAGINATION REQUEST
-            # --------------------------------
-
             try:
 
-                result = search_jobs.invoke(
-                    arguments
-                )
+                result = search_jobs.invoke(arguments)
 
             except Exception as error:
 
-                message = (
+                errors.append(
                     f"{role}, page {page}: "
-                    f"Tool execution failed "
-                    f"({type(error).__name__})."
+                    f"{type(error).__name__}"
                 )
 
-                errors.append(message)
-
-                print(message)
-
-                stop_reason = (
-                    "Pagination interrupted by tool errors."
-                )
-
-                pagination_completed = False
+                stop_reason = "Pagination tool execution failed."
 
                 break
 
@@ -717,37 +681,26 @@ def paginate_jobs_node(state: AgentState):
                 "result": result
             })
 
-            # --------------------------------
-            # HANDLE API ERRORS
-            # --------------------------------
-
             if not result.get("success"):
 
-                error_message = result.get(
+                error = result.get(
                     "error",
                     "Unknown API error."
                 )
 
                 errors.append(
-                    f"{role}: {error_message}"
+                    f"{role}, page {page}: {error}"
                 )
 
-                print("Error:", error_message)
+                print("Error:", error)
 
-                if "rate limit" in error_message.lower():
-
-                    print(
-                        "Stopping searches because "
-                        "the API rate limit was reached."
-                    )
+                stop_reason = "Pagination interrupted by API errors."
 
                 break
 
-            continue
-
-            # --------------------------------
-            # PROCESS SUCCESSFUL RESPONSE
-            # --------------------------------
+            # IMPORTANT:
+            # Successful response processing must
+            # be outside the failure block.
 
             jobs = result.get("jobs", [])
 
@@ -755,9 +708,10 @@ def paginate_jobs_node(state: AgentState):
                 MAX_RAW_POSTINGS - len(raw_jobs)
             )
 
-            accepted_jobs = jobs[
-                :remaining_capacity
-            ]
+            accepted_jobs = jobs[:max(
+                0,
+                remaining_capacity
+            )]
 
             raw_jobs.extend(accepted_jobs)
 
@@ -766,15 +720,19 @@ def paginate_jobs_node(state: AgentState):
                 "location": plan["location"],
                 "country": plan["country"],
                 "page": page,
-                "total_available":
-                    result.get("total_available"),
+                "max_days_old": plan["max_days_old"],
+                "total_available": result.get(
+                    "total_available"
+                ),
                 "retrieved_count": len(jobs),
                 "retained_count": len(accepted_jobs)
             })
 
+            print("Retrieved jobs:", len(jobs))
+
             print(
-                "Retrieved jobs:",
-                len(jobs)
+                "Retained jobs:",
+                len(accepted_jobs)
             )
 
             print(
@@ -782,53 +740,30 @@ def paginate_jobs_node(state: AgentState):
                 len(raw_jobs)
             )
 
-            # --------------------------------
-            # STOP IF NO MORE RESULTS
-            # --------------------------------
-
             if len(jobs) < page_size:
-
-                stop_reason = (
-                    "No additional full page available."
-                )
-
                 break
 
-        # --------------------------------
-        # GLOBAL STOP CONDITIONS
-        # --------------------------------
+            if (
+                page == MAX_PAGES_PER_TITLE
+                and page * page_size < total_available
+            ):
 
-        if not pagination_completed:
+                stop_reason = "Per-title page limit reached."
+
+        if fatal_error():
+
+            stop_reason = "API access or rate limit failure."
             break
 
         if len(raw_jobs) >= raw_target:
 
-            stop_reason = (
-                "Raw collection target reached."
-            )
-
+            stop_reason = "Raw collection target reached."
             break
 
-        if (
-            pagination_requests
-            >= MAX_PAGINATION_REQUESTS
-        ):
+        if pagination_requests >= MAX_PAGINATION_REQUESTS:
 
-            stop_reason = (
-                "Pagination request limit reached."
-            )
-
+            stop_reason = "Pagination request limit reached."
             break
-
-    # --------------------------------
-    # PAGINATION SUMMARY
-    # --------------------------------
-
-    if len(raw_jobs) >= raw_target:
-
-        stop_reason = (
-            "Raw collection target reached."
-        )
 
     print("\n--- PAGINATION SUMMARY ---")
 
@@ -837,42 +772,28 @@ def paginate_jobs_node(state: AgentState):
         pagination_requests
     )
 
-    print(
-        "Total raw postings:",
-        len(raw_jobs)
-    )
+    print("Total raw postings:", len(raw_jobs))
 
-    print(
-        "Pagination completed:",
-        pagination_completed
-    )
+    print("Stop reason:", stop_reason)
 
-    print(
-        "Stop reason:",
-        stop_reason
-    )
-
-    print(
-        "Errors:",
-        len(errors)
-    )
+    print("Errors:", len(errors))
 
     return {
         "raw_jobs": raw_jobs,
         "search_metadata": metadata,
         "tool_results": tool_results,
         "search_errors": errors,
-        "pagination_requests":
-            pagination_requests,
+        "pagination_requests": pagination_requests,
         "pagination_completed": not bool(errors),
-        "pagination_stop_reason":
-            stop_reason,
+        "pagination_stop_reason": stop_reason,
         "status": (
             "search_partially_completed"
             if errors
             else "search_completed"
         )
     }
+
+
 
 def deduplicate_jobs_node(state: AgentState):
 
@@ -904,69 +825,127 @@ def filter_relevant_jobs_node(state: AgentState):
     print("\n[NODE] Intelligent Relevance Filtering")
 
     unique_jobs = state.get("unique_jobs", [])
-
     plan = state["search_plan"]
 
-    title_variants = plan["title_variants"]
-
-    # --------------------------------
-    # 1. DETERMINISTIC FILTERING
-    # --------------------------------
+    cache = dict(
+        state.get("relevance_cache", {})
+    )
 
     clear_matches, remaining_jobs = (
         filter_relevant_jobs(
             unique_jobs,
-            title_variants
+            plan["title_variants"]
         )
     )
-
-    # Explicit constraints require further review
 
     if plan.get("seniority") or plan.get("work_mode"):
 
         clear_matches = []
-
         remaining_jobs = list(unique_jobs)
 
-    relevant_jobs = list(clear_matches)
-
+    relevant_jobs = []
     rejected_jobs = []
-
     uncertain_jobs = []
-
-    relevance_errors = []
 
     relevance_decisions = []
 
+    relevance_errors = list(
+        state.get("relevance_errors", [])
+    )
+
+    pending_jobs = []
+
+    cache_hits = 0
+    cache_misses = 0
     batch_count = 0
 
-    print("Unique postings:", len(unique_jobs))
+    # --------------------------------
+    # 1. REUSABLE CLASSIFICATION HANDLER
+    # --------------------------------
 
-    print("Clear title matches:", len(clear_matches))
+    def record_decision(job, decision, method):
 
-    print("Postings requiring review:", len(remaining_jobs))
+        relevance = decision["relevance"]
 
-    for job in clear_matches:
+        if relevance == "relevant":
+
+            relevant_jobs.append(job)
+
+        elif relevance == "irrelevant":
+
+            rejected_jobs.append(job)
+
+        else:
+
+            uncertain_jobs.append(job)
 
         relevance_decisions.append({
             "job_id": job.get("id"),
             "title": job.get("title"),
-            "relevance": "relevant",
-            "reason": "Approved title match",
-            "method": "title_matching"
+            "relevance": relevance,
+            "reason": decision["reason"],
+            "method": method
         })
 
     # --------------------------------
-    # 2. LLM BATCH CLASSIFICATION
+    # 2. DETERMINISTIC TITLE MATCHES
+    # --------------------------------
+
+    for job in clear_matches:
+
+        record_decision(
+            job,
+            {
+                "relevance": "relevant",
+                "reason": "Approved title match"
+            },
+            "title_matching"
+        )
+
+    # --------------------------------
+    # 3. CHECK EXISTING CACHE
+    # --------------------------------
+
+    for job in remaining_jobs:
+
+        key = create_relevance_cache_key(
+            job,
+            plan
+        )
+
+        if key in cache:
+
+            cache_hits += 1
+
+            record_decision(
+                job,
+                cache[key],
+                "cache"
+            )
+
+        else:
+
+            cache_misses += 1
+
+            pending_jobs.append(job)
+
+    print("Unique postings:", len(unique_jobs))
+    print("Clear title matches:", len(clear_matches))
+    print("Cache hits:", cache_hits)
+    print("Cache misses:", cache_misses)
+    print("New jobs requiring review:", len(pending_jobs))
+
+    # --------------------------------
+    # 4. CLASSIFY ONLY NEW JOBS
     # --------------------------------
 
     for start in range(
         0,
-        len(remaining_jobs),
+        len(pending_jobs),
         RELEVANCE_BATCH_SIZE
     ):
 
-        batch = remaining_jobs[
+        batch = pending_jobs[
             start:start + RELEVANCE_BATCH_SIZE
         ]
 
@@ -997,63 +976,53 @@ def filter_relevant_jobs_node(state: AgentState):
 
             print(message)
 
-            uncertain_jobs.extend(batch)
-
             for job in batch:
 
-                relevance_decisions.append({
-                    "job_id": job.get("id"),
-                    "title": job.get("title"),
-                    "relevance": "uncertain",
-                    "reason": "Classification failed",
-                    "method": "fallback"
-                })
+                record_decision(
+                    job,
+                    {
+                        "relevance": "uncertain",
+                        "reason": "Classification failed"
+                    },
+                    "fallback"
+                )
 
             continue
 
         # --------------------------------
-        # 3. DISTRIBUTE CLASSIFIED JOBS
+        # 5. CACHE SUCCESSFUL DECISIONS
         # --------------------------------
 
         for index, job in enumerate(batch):
 
             decision = decisions[index]
 
-            relevance = decision["relevance"]
+            key = create_relevance_cache_key(
+                job,
+                plan
+            )
 
-            if relevance == "relevant":
+            cache[key] = decision
 
-                relevant_jobs.append(job)
-
-            elif relevance == "irrelevant":
-
-                rejected_jobs.append(job)
-
-            else:
-
-                uncertain_jobs.append(job)
-
-            relevance_decisions.append({
-                "job_id": job.get("id"),
-                "title": job.get("title"),
-                "relevance": relevance,
-                "reason": decision["reason"],
-                "method": "llm"
-            })
+            record_decision(
+                job,
+                decision,
+                "llm"
+            )
 
     # --------------------------------
-    # 4. CALCULATE FINAL COUNTS
+    # 6. CALCULATE FINAL COUNTS
     # --------------------------------
 
     relevant_count = len(relevant_jobs)
-
     irrelevant_count = len(rejected_jobs)
-
     uncertain_count = len(uncertain_jobs)
 
     target_count = plan["target_count"]
 
-    target_reached = relevant_count >= target_count
+    target_reached = (
+        relevant_count >= target_count
+    )
 
     processing_summary = {
         "raw_count": len(
@@ -1064,12 +1033,15 @@ def filter_relevant_jobs_node(state: AgentState):
         ),
         "unique_count": len(unique_jobs),
         "title_match_count": len(clear_matches),
-        "llm_review_count": len(remaining_jobs),
+        "llm_review_count": len(pending_jobs),
         "irrelevant_count": irrelevant_count,
         "uncertain_count": uncertain_count,
         "relevant_count": relevant_count,
         "relevance_batch_count": batch_count,
         "relevance_error_count": len(relevance_errors),
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
+        "cache_size": len(cache),
         "target_count": target_count,
         "target_reached": target_reached
     }
@@ -1085,7 +1057,7 @@ def filter_relevant_jobs_node(state: AgentState):
     )
 
     # --------------------------------
-    # 5. UPDATE LANGGRAPH STATE
+    # 7. UPDATE LANGGRAPH STATE
     # --------------------------------
 
     return {
@@ -1098,6 +1070,9 @@ def filter_relevant_jobs_node(state: AgentState):
         "relevance_errors": relevance_errors,
         "relevance_batch_count": batch_count,
         "relevance_decisions": relevance_decisions,
+        "relevance_cache": cache,
+        "relevance_cache_hits": cache_hits,
+        "relevance_cache_misses": cache_misses,
         "target_reached": target_reached,
         "processing_summary": processing_summary,
         "status": (
@@ -1177,3 +1152,300 @@ def classify_relevance_batch(
         )
 
     return decisions
+
+def broaden_search_node(state: AgentState):
+
+    print("\n[NODE] Broaden Search")
+
+    plan = state["search_plan"]
+
+    attempts = state.get(
+        "broadening_attempts", 0
+    )
+
+    if attempts >= MAX_BROADENING_ATTEMPTS:
+
+        return {
+            "status": "broadening_limit_reached"
+        }
+
+    previous_days = state.get(
+        "active_search_days",
+        plan["max_days_old"]
+    )
+
+    new_days = BROADENING_WINDOWS[attempts]
+
+    attempt_number = attempts + 1
+
+    raw_jobs = list(
+        state.get("raw_jobs", [])
+    )
+
+    metadata = list(
+        state.get("search_metadata", [])
+    )
+
+    tool_results = list(
+        state.get("tool_results", [])
+    )
+
+    errors = list(
+        state.get("search_errors", [])
+    )
+
+    history = list(
+        state.get("broadening_history", [])
+    )
+
+    previous_raw_count = len(raw_jobs)
+
+    request_count = 0
+
+    stop_search = False
+
+    print("Broadening attempt:", attempt_number)
+
+    print("Previous search window:", previous_days)
+
+    print("New search window:", new_days)
+
+    print("Preserved location:", plan["location"])
+
+    print("Existing raw postings:", previous_raw_count)
+
+    # Search the approved titles using
+    # the expanded date window.
+
+    for title in plan["title_variants"]:
+
+        if stop_search:
+            break
+
+        for page in range(1, 3):
+
+            if request_count >= MAX_BROADENING_REQUESTS:
+                stop_search = True
+                break
+
+            if len(raw_jobs) >= MAX_TOTAL_RAW_POSTINGS:
+                stop_search = True
+                break
+
+            arguments = {
+                "role": title,
+                "location": plan["location"],
+                "country": plan["country"],
+                "page": page,
+                "results_per_page": plan["results_per_page"],
+                "max_days_old": new_days
+            }
+
+            print(f"\nSearching: {title}")
+            print("Page:", page)
+            print("Search window:", new_days)
+
+            request_count += 1
+
+            try:
+
+                result = search_jobs.invoke(arguments)
+
+            except Exception as error:
+
+                errors.append(
+                    f"Broadening attempt {attempt_number}, "
+                    f"{title}, page {page}: "
+                    f"{type(error).__name__}"
+                )
+
+                break
+
+            tool_results.append({
+                "tool_name": "search_jobs",
+                "arguments": arguments,
+                "result": result
+            })
+
+            if not result.get("success"):
+
+                error = result.get(
+                    "error",
+                    "Unknown API error."
+                )
+
+                errors.append(
+                    f"Broadening attempt {attempt_number}, "
+                    f"{title}, page {page}: {error}"
+                )
+
+                print("Error:", error)
+
+                if any(
+                    message in error.lower()
+                    for message in [
+                        "rate limit",
+                        "authentication",
+                        "access failed"
+                    ]
+                ):
+                    stop_search = True
+
+                break
+
+            jobs = result.get("jobs", [])
+
+            remaining_capacity = (
+                MAX_TOTAL_RAW_POSTINGS - len(raw_jobs)
+            )
+
+            accepted_jobs = jobs[:remaining_capacity]
+
+            raw_jobs.extend(accepted_jobs)
+
+            metadata.append({
+                "role": title,
+                "location": plan["location"],
+                "country": plan["country"],
+                "page": page,
+                "max_days_old": new_days,
+                "broadening_attempt": attempt_number,
+                "total_available": result.get(
+                    "total_available"
+                ),
+                "retrieved_count": len(jobs),
+                "retained_count": len(accepted_jobs)
+            })
+
+            print("Retrieved jobs:", len(jobs))
+
+            if len(jobs) < plan["results_per_page"]:
+                break
+
+            total_available = result.get(
+                "total_available"
+            )
+
+            if (
+                isinstance(total_available, int)
+                and page * plan["results_per_page"]
+                >= total_available
+            ):
+                break
+
+    added_raw_count = (
+        len(raw_jobs) - previous_raw_count
+    )
+
+    history.append({
+        "attempt": attempt_number,
+        "previous_days": previous_days,
+        "new_days": new_days,
+        "location": plan["location"],
+        "previous_raw_count": previous_raw_count,
+        "added_raw_count": added_raw_count,
+        "total_raw_count": len(raw_jobs),
+        "api_requests": request_count
+    })
+
+    print("\n--- BROADENING SUMMARY ---")
+
+    print("Attempt:", attempt_number)
+
+    print("New raw postings:", added_raw_count)
+
+    print("Total raw postings:", len(raw_jobs))
+
+    print("API requests:", request_count)
+
+    return {
+        "raw_jobs": raw_jobs,
+        "search_metadata": metadata,
+        "tool_results": tool_results,
+        "search_errors": errors,
+        "broadening_attempts": attempt_number,
+        "broadening_history": history,
+        "active_search_days": new_days,
+        "status": "search_broadened"
+    }
+def finalize_collection_node(state: AgentState):
+
+    print("\n[NODE] Finalize Collection")
+
+    relevant_count = state.get(
+        "relevant_count", 0
+    )
+
+    target_count = state["search_plan"][
+        "target_count"
+    ]
+
+    attempts = state.get(
+        "broadening_attempts", 0
+    )
+
+    errors = state.get(
+        "search_errors", []
+    )
+
+    assumptions = list(
+        state.get("assumptions", [])
+    )
+
+    if relevant_count >= target_count:
+
+        reason = "Relevant posting target reached."
+
+    elif any(
+        "rate limit" in error.lower()
+        for error in errors
+    ):
+
+        reason = "Collection stopped due to API rate limit."
+
+    elif any(
+        "authentication" in error.lower()
+        or "access failed" in error.lower()
+        for error in errors
+    ):
+
+        reason = "Collection stopped due to API access failure."
+
+    elif len(state.get("raw_jobs", [])) >= MAX_TOTAL_RAW_POSTINGS:
+
+        reason = "Raw posting collection limit reached."
+
+    elif attempts >= MAX_BROADENING_ATTEMPTS:
+
+        reason = "Maximum broadening attempts reached."
+
+    else:
+
+        reason = "Collection ended with insufficient evidence."
+
+    if relevant_count < target_count:
+
+        assumptions.append(
+            f"Only {relevant_count} relevant postings "
+            f"were collected against a target of "
+            f"{target_count}."
+        )
+
+    print("Relevant postings:", relevant_count)
+
+    print("Target postings:", target_count)
+
+    print("Broadening attempts:", attempts)
+
+    print("Stop reason:", reason)
+
+    return {
+        "collection_completed": True,
+        "collection_stop_reason": reason,
+        "assumptions": assumptions,
+        "status": (
+            "collection_completed"
+            if relevant_count >= target_count
+            else "collection_completed_with_shortfall"
+        )
+    }

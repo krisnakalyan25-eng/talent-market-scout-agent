@@ -1,5 +1,7 @@
 import re
 import unicodedata
+import hashlib
+import json
 
 
 def normalize_text(value: str | None) -> str:
@@ -147,3 +149,30 @@ def filter_relevant_jobs(
             rejected_jobs.append(job)
 
     return relevant_jobs, rejected_jobs
+def create_relevance_cache_key(
+    job: dict,
+    plan: dict
+) -> str:
+
+    payload = {
+        "source": job.get("source"),
+        "id": job.get("id"),
+        "title": job.get("title"),
+        "location": job.get("location"),
+        "description": job.get("description"),
+        "requested_role": plan["primary_role"],
+        "requested_location": plan["location"],
+        "seniority": plan.get("seniority"),
+        "work_mode": plan.get("work_mode"),
+        "title_variants": plan["title_variants"]
+    }
+
+    serialized = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False
+    )
+
+    return hashlib.sha256(
+        serialized.encode("utf-8")
+    ).hexdigest()

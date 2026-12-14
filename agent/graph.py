@@ -14,7 +14,11 @@ from agent.nodes import (
     execute_search_tools_node,
     paginate_jobs_node,
     deduplicate_jobs_node,
-    filter_relevant_jobs_node
+    filter_relevant_jobs_node,
+    broaden_search_node,
+    finalize_collection_node,
+    MAX_BROADENING_ATTEMPTS,
+    MAX_TOTAL_RAW_POSTINGS
 )
 
 
@@ -40,6 +44,7 @@ def route_after_intake(state: AgentState):
         return "clarify"
 
     if not request["role"] or not request["location"]:
+
         return "unresolved"
 
     return "plan_search"
@@ -55,6 +60,7 @@ def route_after_planning(state: AgentState):
         state.get("status") == "search_plan_created"
         and state.get("search_plan")
     ):
+
         return "select_search_tools"
 
     return "end"
@@ -70,6 +76,7 @@ def route_after_tool_selection(state: AgentState):
         state.get("status") == "tools_selected"
         and state.get("tool_calls")
     ):
+
         return "execute_search_tools"
 
     return "end"
@@ -82,13 +89,56 @@ def route_after_tool_selection(state: AgentState):
 def route_after_search(state: AgentState):
 
     if state.get("raw_jobs"):
+
         return "paginate_jobs"
 
-    return "end"
+    return "deduplicate_jobs"
 
 
 # --------------------------------
-# 5. BUILD GRAPH
+# 5. RELEVANCE FILTERING ROUTING
+# --------------------------------
+
+def route_after_filtering(state: AgentState):
+
+    if state.get("target_reached", False):
+
+        return "finalize_collection"
+
+    errors = state.get("search_errors", [])
+
+    if any(
+        message in error.lower()
+        for error in errors
+        for message in [
+            "rate limit",
+            "authentication",
+            "access failed"
+        ]
+    ):
+
+        return "finalize_collection"
+
+    if (
+        len(state.get("raw_jobs", []))
+        >= MAX_TOTAL_RAW_POSTINGS
+    ):
+
+        return "finalize_collection"
+
+    attempts = state.get(
+        "broadening_attempts", 0
+    )
+
+    if attempts >= MAX_BROADENING_ATTEMPTS:
+
+        return "finalize_collection"
+
+    return "broaden_search"
+
+
+# --------------------------------
+# 6. BUILD GRAPH
 # --------------------------------
 
 def build_graph():
@@ -147,6 +197,16 @@ def build_graph():
     builder.add_node(
         "filter_relevant_jobs",
         filter_relevant_jobs_node
+    )
+
+    builder.add_node(
+        "broaden_search",
+        broaden_search_node
+    )
+
+    builder.add_node(
+        "finalize_collection",
+        finalize_collection_node
     )
 
     # --------------------------------
@@ -220,7 +280,7 @@ def build_graph():
         route_after_search,
         {
             "paginate_jobs": "paginate_jobs",
-            "end": END
+            "deduplicate_jobs": "deduplicate_jobs"
         }
     )
 
@@ -239,11 +299,29 @@ def build_graph():
     )
 
     # --------------------------------
+    # BROADENING CONDITIONAL ROUTING
+    # --------------------------------
+
+    builder.add_conditional_edges(
+        "filter_relevant_jobs",
+        route_after_filtering,
+        {
+            "broaden_search": "broaden_search",
+            "finalize_collection": "finalize_collection"
+        }
+    )
+
+    builder.add_edge(
+        "broaden_search",
+        "deduplicate_jobs"
+    )
+
+    # --------------------------------
     # ENDING POINTS
     # --------------------------------
 
     builder.add_edge(
-        "filter_relevant_jobs",
+        "finalize_collection",
         END
     )
 

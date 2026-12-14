@@ -303,10 +303,50 @@ def main():
         for error in result["search_errors"]:
 
             print("-", error)
+    if result.get("collection_completed"):
 
+        print("\n--- FINAL COLLECTION STATUS ---")
+
+        print(
+            "Broadening attempts:",
+            result.get("broadening_attempts", 0)
+        )
+
+        print(
+            "Final search window:",
+            result.get(
+                "active_search_days",
+                result["search_plan"]["max_days_old"]
+            )
+        )
+
+        print(
+            "Relevant postings:",
+            result.get("relevant_count", 0)
+        )
+
+        print(
+            "Stop reason:",
+            result.get("collection_stop_reason")
+        )
+
+        print("\n--- BROADENING HISTORY ---")
+
+        for item in result.get(
+            "broadening_history", []
+        ):
+
+            print(
+                json.dumps(
+                    item,
+                    indent=2,
+                    ensure_ascii=False
+                )
+            )
     # --------------------------------
     # 8. SEARCH PLAN
     # --------------------------------
+
 
     if result.get("search_plan"):
 

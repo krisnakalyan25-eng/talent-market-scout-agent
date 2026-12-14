@@ -58,3 +58,17 @@ class AgentState(TypedDict):
     relevance_batch_count: NotRequired[int]
 
     relevance_decisions: NotRequired[list[dict]]
+    broadening_attempts: NotRequired[int]
+
+    broadening_history: NotRequired[list[dict]]
+
+    active_search_days: NotRequired[int]
+
+    collection_stop_reason: NotRequired[str]
+
+    collection_completed: NotRequired[bool]
+    relevance_cache: NotRequired[dict]
+
+    relevance_cache_hits: NotRequired[int]
+
+    relevance_cache_misses: NotRequired[int]
