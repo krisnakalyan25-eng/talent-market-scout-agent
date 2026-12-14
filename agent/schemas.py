@@ -89,6 +89,9 @@ class SearchPlan(BaseModel):
         default_factory=list
     )
 class JobRelevanceDecision(BaseModel):
+    primary_duty: str | None = Field(
+        default=None, description="Verbatim primary responsibility for relevant decisions"
+    )
 
     posting_index: int = Field(
         ge=0,

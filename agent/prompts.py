@@ -219,7 +219,19 @@ Rules:
   responsibilities substantially match the requested role.
 - Do not accept jobs merely because they contain
   similar keywords.
-- Respect confirmed location, seniority and work mode.
+- Compare the primary deliverables, not just title variants or tools.
+  For Data Analyst, require analysis and interpretation of datasets to
+  inform decisions as a core duty. SQL, reporting or data analysis as
+  incidental tasks do not qualify. Environmental consulting, compliance
+  operations, requirements gathering and BI platform development are
+  irrelevant when those are the primary duties. A Business Analyst or
+  BI Developer can qualify when their main work is interpreting data
+  and explaining findings to decision makers. Never decide by title alone.
+- For relevant decisions copy a contiguous primary duty of at least four
+  words verbatim from the description into primary_duty. Explain why it
+  is central. If the primary duties are unclear, return uncertain.
+- Respect confirmed location, seniority and work mode. Bangalore and
+  Bengaluru are aliases. A shared state or country cannot establish a city match.
 - If an explicit constraint cannot be verified,
   classify the posting as uncertain.
 - Do not invent missing job information.

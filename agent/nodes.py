@@ -1,5 +1,6 @@
 from agent.analysis import create_relevance_cache_key, analyze_demand, analyze_compensation
 from agent.analysis import (
+    clear_location_match,
     deduplicate_jobs,
     filter_relevant_jobs
 )
@@ -842,11 +843,12 @@ def filter_relevant_jobs_node(state: AgentState):
     relevance_decisions = []
 
     if clear_matches:
-        location = plan["location"].strip().casefold()
+        role = " ".join(plan["primary_role"].casefold().split())
         accepted = []
         for job in clear_matches:
-            actual = (job.get("location") or "").strip().casefold()
-            if location and actual == location:
+            title = " ".join((job.get("title") or "").casefold().split())
+            # Variant and compound titles need evidence of primary duties.
+            if title == role and clear_location_match(plan["location"], job.get("location")):
                 accepted.append(job)
             else:
                 remaining_jobs.append(job)
@@ -1144,6 +1146,15 @@ def classify_relevance_batch(
                 "Duplicate posting decision."
             )
 
+        if decision.relevance == "relevant":
+            quote = " ".join((decision.primary_duty or "").casefold().split())
+            text = " ".join(payload["postings"][index]["description"].casefold().split())
+            if len(quote.split()) < 4 or quote not in text:
+                decisions[index] = {
+                    "relevance": "uncertain",
+                    "reason": "No verifiable primary responsibility in the supplied description."
+                }
+                continue
         decisions[index] = {
             "relevance": decision.relevance,
             "reason": decision.reason

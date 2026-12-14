@@ -114,6 +114,24 @@ def deduplicate_jobs(
             )
 
     return unique_jobs, duplicate_count
+def clear_location_match(requested, actual):
+    """Only discard qualifiers known to describe the same city."""
+    aliases = {"bengaluru": "bangalore", "tx": "texas", "usa": "united states",
+               "us": "united states", "u.s.": "united states", "in": "india"}
+    cities = {"bangalore": {"karnataka", "india"}, "austin": {"texas", "united states"}}
+
+    def parts(value):
+        tokens = [" ".join(part.casefold().split()) for part in (value or "").split(",")]
+        return [aliases.get(token, token) for token in tokens]
+
+    left, right = parts(requested), parts(actual)
+    if not left[0] or left[0] != right[0]:
+        return False
+    if left[0] in cities:
+        return set(left[1:] + right[1:]) <= cities[left[0]]
+    return left == right
+
+
 def filter_relevant_jobs(
     jobs: list[dict],
     title_variants: list[str]

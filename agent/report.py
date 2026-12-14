@@ -81,11 +81,16 @@ class RunNotes(BaseModel):
     assumptions: list[str]
     limitations: list[str]
     methodology: list[str]
+    confidence_policy: Literal["sample_size", "coverage"] = "sample_size"
     source: str
     timestamp_utc: datetime
 
 
-def confidence(n):
+def confidence(n, total=None, shortfall=0):
+    if total and n * 2 < total:
+        return "Low"
+    if n >= 50 and (shortfall or (total and n * 5 < total * 4)):
+        return "Medium"
     return "High" if n >= 50 else "Medium" if n >= 10 else "Low"
 
 
@@ -120,7 +125,10 @@ class MarketBrief(BaseModel):
         if len(self.insights) != 3 or {i.category for i in self.insights} != expected.keys():
             raise ValueError("Missing insight category")
         for item in self.insights:
-            if item.supporting_postings != expected[item.category] or item.confidence != confidence(expected[item.category]):
+            count = expected[item.category]
+            tag = (confidence(count, n, self.demand["target_shortfall"])
+                   if self.run_notes.confidence_policy == "coverage" else confidence(count))
+            if item.supporting_postings != count or item.confidence != tag:
                 raise ValueError("Inconsistent evidence")
         return self
 
@@ -241,19 +249,20 @@ def build_brief(state, llm):
         elif n < 50 and days >= 60:
             rating = "Favourable"
     outlook = Outlook(
-        rating=rating, confidence="Low" if weak else "Medium",
+        rating=rating, confidence="Low" if weak or d["target_shortfall"] else "Medium",
         reason=f"Directional only. {n} ads from {employers} identified employers over {days} days "
                + ("provide limited evidence, so the neutral rating applies." if weak else
                   "indicate advertised employer activity.") + " Candidate supply was not measured.")
 
     def insight(category, finding, count, metric, limitation):
         return Insight(category=category, finding=finding, supporting_postings=count,
-                       confidence=confidence(count), metric=metric, limitation=limitation)
+                       confidence=confidence(count, n, d["target_shortfall"]), metric=metric, limitation=limitation)
 
     insights = [
         insight("Demand", f"{n} unique relevant ads with {employers} identified employers.",
                 n, "demand.total_relevant_postings", "Ads are not a vacancy census."),
-        insight("Compensation", f"{pay['disclosed_count']} ads disclosed pay. " + salary_status,
+        insight("Compensation", f"{pay['disclosed_count']} ads disclosed pay "
+                f"({pay['disclosure_percentage']}%). " + salary_status,
                 pay["usable_observations"], "compensation.by_period",
                 "Only comparable non-predicted ranges contribute within each period."),
         insight("Skills", "Most frequent mentions include " +
@@ -282,8 +291,11 @@ def build_brief(state, llm):
         skills_coverage={k: skills[k] for k in ("analyzed", "failed", "missing", "coverage_pct", "failed_indices")},
         search_errors=state.get("search_errors", []), llm_failures=errors, synthesis=mode,
         assumptions=state.get("assumptions", []), limitations=list(dict.fromkeys(notes)),
+        confidence_policy="coverage",
         methodology=[
-            "Insight confidence reflects sample size only. Low below 10, Medium 10-49, High 50+.",
+            "Low below 10 supporting ads, Medium 10-49, High 50+. Below 50% coverage "
+            "of relevant ads is Low. Below 80% coverage or a collection shortfall caps "
+            "insights at Medium. A shortfall lowers outlook confidence to Low.",
             "Recommend the middle half of the largest same-period group with at least five ranges.",
             "Outlook defaults to Competitive with Low confidence below 30 ads or five employers "
             "or on collection or relevance errors. Otherwise Hard to fill requires 100+ ads "
