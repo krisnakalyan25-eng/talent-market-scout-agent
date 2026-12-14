@@ -18,3 +18,11 @@ __pycache__/
 # IDE settings
 .vscode/
 .idea/
+
+# Private runs, local scratch files and confidential briefs
+/reports/
+/tmp/
+/temp/
+*.tmp
+*.temp
+*.pdf
