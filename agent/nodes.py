@@ -563,6 +563,7 @@ def execute_search_tools_node(state: AgentState):
         "status": status
     }
 
+
 def paginate_jobs_node(state: AgentState):
 
     print("\n[NODE] Pagination")
@@ -596,18 +597,30 @@ def paginate_jobs_node(state: AgentState):
 
     stop_reason = "Available pages exhausted."
 
+    pagination_completed = True
+
     initial_searches = list(metadata)
+
+    # --------------------------------
+    # CHECK EXISTING RATE LIMIT ERRORS
+    # --------------------------------
 
     if any(
         "rate limit" in error.lower()
         for error in errors
     ):
+
         return {
             "pagination_requests": 0,
             "pagination_completed": False,
             "pagination_stop_reason":
-                "API rate limit reached."
+                "API rate limit reached.",
+            "status": "search_partially_completed"
         }
+
+    # --------------------------------
+    # PAGINATE EACH SEARCH TITLE
+    # --------------------------------
 
     for search in initial_searches:
 
@@ -624,22 +637,34 @@ def paginate_jobs_node(state: AgentState):
             continue
 
         for page in range(
-            2, MAX_PAGES_PER_TITLE + 1
+            2,
+            MAX_PAGES_PER_TITLE + 1
         ):
 
             if len(raw_jobs) >= raw_target:
+
+                stop_reason = (
+                    "Raw collection target reached."
+                )
+
                 break
 
             if (
                 pagination_requests
                 >= MAX_PAGINATION_REQUESTS
             ):
+
+                stop_reason = (
+                    "Pagination request limit reached."
+                )
+
                 break
 
             if (
                 (page - 1) * page_size
                 >= total_available
             ):
+
                 break
 
             arguments = {
@@ -656,18 +681,33 @@ def paginate_jobs_node(state: AgentState):
 
             pagination_requests += 1
 
+            # --------------------------------
+            # EXECUTE PAGINATION REQUEST
+            # --------------------------------
+
             try:
 
                 result = search_jobs.invoke(
                     arguments
                 )
 
-            except Exception:
+            except Exception as error:
 
-                errors.append(
+                message = (
                     f"{role}, page {page}: "
-                    "Tool execution failed."
+                    f"Tool execution failed "
+                    f"({type(error).__name__})."
                 )
+
+                errors.append(message)
+
+                print(message)
+
+                stop_reason = (
+                    "Pagination interrupted by tool errors."
+                )
+
+                pagination_completed = False
 
                 break
 
@@ -677,20 +717,37 @@ def paginate_jobs_node(state: AgentState):
                 "result": result
             })
 
+            # --------------------------------
+            # HANDLE API ERRORS
+            # --------------------------------
+
             if not result.get("success"):
 
-                error = result.get(
+                error_message = result.get(
                     "error",
                     "Unknown API error."
                 )
 
                 errors.append(
-                    f"{role}, page {page}: {error}"
+                    f"{role}: {error_message}"
                 )
 
-                print("Error:", error)
+                print("Error:", error_message)
+
+                if "rate limit" in error_message.lower():
+
+                    print(
+                        "Stopping searches because "
+                        "the API rate limit was reached."
+                    )
 
                 break
+
+            continue
+
+            # --------------------------------
+            # PROCESS SUCCESSFUL RESPONSE
+            # --------------------------------
 
             jobs = result.get("jobs", [])
 
@@ -712,40 +769,66 @@ def paginate_jobs_node(state: AgentState):
                 "total_available":
                     result.get("total_available"),
                 "retrieved_count": len(jobs),
-                "retained_count":
-                    len(accepted_jobs)
+                "retained_count": len(accepted_jobs)
             })
 
-            print("Retrieved jobs:", len(jobs))
+            print(
+                "Retrieved jobs:",
+                len(jobs)
+            )
 
             print(
                 "Total raw postings:",
                 len(raw_jobs)
             )
 
+            # --------------------------------
+            # STOP IF NO MORE RESULTS
+            # --------------------------------
+
             if len(jobs) < page_size:
+
+                stop_reason = (
+                    "No additional full page available."
+                )
+
                 break
 
-        if any(
-            "rate limit" in error.lower()
-            for error in errors
-        ):
-            stop_reason = "API rate limit reached."
+        # --------------------------------
+        # GLOBAL STOP CONDITIONS
+        # --------------------------------
+
+        if not pagination_completed:
             break
 
         if len(raw_jobs) >= raw_target:
-            stop_reason = "Raw collection target reached."
+
+            stop_reason = (
+                "Raw collection target reached."
+            )
+
             break
 
         if (
             pagination_requests
             >= MAX_PAGINATION_REQUESTS
         ):
-            stop_reason = "Pagination request limit reached."
+
+            stop_reason = (
+                "Pagination request limit reached."
+            )
+
             break
 
+    # --------------------------------
+    # PAGINATION SUMMARY
+    # --------------------------------
+
     if len(raw_jobs) >= raw_target:
-        stop_reason = "Raw collection target reached."
+
+        stop_reason = (
+            "Raw collection target reached."
+        )
 
     print("\n--- PAGINATION SUMMARY ---")
 
@@ -759,9 +842,20 @@ def paginate_jobs_node(state: AgentState):
         len(raw_jobs)
     )
 
-    print("Stop reason:", stop_reason)
+    print(
+        "Pagination completed:",
+        pagination_completed
+    )
 
-    print("Errors:", len(errors))
+    print(
+        "Stop reason:",
+        stop_reason
+    )
+
+    print(
+        "Errors:",
+        len(errors)
+    )
 
     return {
         "raw_jobs": raw_jobs,
@@ -770,8 +864,9 @@ def paginate_jobs_node(state: AgentState):
         "search_errors": errors,
         "pagination_requests":
             pagination_requests,
-        "pagination_completed": True,
-        "pagination_stop_reason": stop_reason,
+        "pagination_completed": not bool(errors),
+        "pagination_stop_reason":
+            stop_reason,
         "status": (
             "search_partially_completed"
             if errors

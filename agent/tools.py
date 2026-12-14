@@ -1,3 +1,4 @@
+import time
 from langchain_core.tools import tool
 import requests
 
@@ -13,6 +14,92 @@ SUPPORTED_COUNTRIES = {
     "ca": "CAD",
     "au": "AUD"
 }
+
+MAX_API_ATTEMPTS = 3
+
+RETRYABLE_STATUS_CODES = {
+    500,
+    502,
+    503,
+    504
+}
+
+
+def request_with_retry(
+    url: str,
+    params: dict
+):
+
+    for attempt in range(
+        1,
+        MAX_API_ATTEMPTS + 1
+    ):
+
+        try:
+
+            response = requests.get(
+                url,
+                params=params,
+                timeout=30
+            )
+
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError
+        ):
+
+            if attempt == MAX_API_ATTEMPTS:
+
+                raise RuntimeError(
+                    "Adzuna connection failed "
+                    "after 3 attempts."
+                ) from None
+
+            wait_time = 2 ** attempt
+
+            print(
+                f"Connection failed. "
+                f"Retrying in {wait_time} seconds..."
+            )
+
+            time.sleep(wait_time)
+
+            continue
+
+        except requests.exceptions.RequestException:
+
+            raise RuntimeError(
+                "Adzuna request failed."
+            ) from None
+
+        print(
+            f"Adzuna HTTP status: "
+            f"{response.status_code} "
+            f"(attempt {attempt}/{MAX_API_ATTEMPTS})"
+        )
+
+        if (
+            response.status_code
+            in RETRYABLE_STATUS_CODES
+            and attempt < MAX_API_ATTEMPTS
+        ):
+
+            wait_time = 2 ** attempt
+
+            print(
+                f"Temporary server error. "
+                f"Retrying in {wait_time} seconds..."
+            )
+
+            time.sleep(wait_time)
+
+            continue
+
+        return response
+
+    raise RuntimeError(
+        "Adzuna request failed after retries."
+    )
 
 
 def fetch_jobs(
@@ -60,12 +147,10 @@ def fetch_jobs(
 
     try:
 
-        response = requests.get(
-            url,
-            params=params,
-            timeout=30
-        )
-
+        response = request_with_retry(
+                url,
+                params
+            )
     except requests.exceptions.Timeout:
 
         raise RuntimeError(
