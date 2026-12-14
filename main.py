@@ -1,3 +1,6 @@
+from pathlib import Path
+from agent.nodes import llm
+from agent.report import build_brief, write_brief
 
 import json
 from uuid import uuid4
@@ -8,6 +11,9 @@ from agent.graph import build_graph
 
 def main():
 
+    if llm is None:
+        print("Configure GOOGLE_API_KEY and GEMINI_MODEL before running the CLI.")
+        return
     graph = build_graph()
 
     config = {
@@ -347,6 +353,16 @@ def main():
     # 8. SEARCH PLAN
     # --------------------------------
 
+
+    if result.get("collection_completed"):
+        destination = Path("reports") / config["configurable"]["thread_id"]
+        write_brief(build_brief(result, llm), destination)
+        print("Market brief saved in", destination)
+
+    for key in ("demand_analysis", "compensation_analysis"):
+        if key in result:
+            print("\n---", key.replace("_", " ").upper(), "---")
+            print(json.dumps(result[key], indent=2, ensure_ascii=False))
 
     if result.get("search_plan"):
 

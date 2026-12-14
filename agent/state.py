@@ -72,3 +72,5 @@ class AgentState(TypedDict):
     relevance_cache_hits: NotRequired[int]
 
     relevance_cache_misses: NotRequired[int]
+    demand_analysis: NotRequired[dict]
+    compensation_analysis: NotRequired[dict]

@@ -17,6 +17,8 @@ from agent.nodes import (
     filter_relevant_jobs_node,
     broaden_search_node,
     finalize_collection_node,
+    analyze_demand_node,
+    analyze_compensation_node,
     MAX_BROADENING_ATTEMPTS,
     MAX_TOTAL_RAW_POSTINGS
 )
@@ -30,6 +32,8 @@ MAX_CLARIFICATION_ATTEMPTS = 2
 # --------------------------------
 
 def route_after_intake(state: AgentState):
+    if state.get("status") in {"intake_failed", "clarification_failed"}:
+        return "end"
 
     request = state["hiring_request"]
 
@@ -113,7 +117,7 @@ def route_after_filtering(state: AgentState):
         for message in [
             "rate limit",
             "authentication",
-            "access failed"
+            "access failed", "credentials"
         ]
     ):
 
@@ -223,6 +227,7 @@ def build_graph():
     # --------------------------------
 
     intake_routes = {
+        "end": END,
         "clarify": "clarify",
         "plan_search": "plan_search",
         "unresolved": "unresolved"
@@ -320,10 +325,11 @@ def build_graph():
     # ENDING POINTS
     # --------------------------------
 
-    builder.add_edge(
-        "finalize_collection",
-        END
-    )
+    builder.add_node("analyze_demand", analyze_demand_node)
+    builder.add_node("analyze_compensation", analyze_compensation_node)
+    builder.add_edge("finalize_collection", "analyze_demand")
+    builder.add_edge("analyze_demand", "analyze_compensation")
+    builder.add_edge("analyze_compensation", END)
 
     builder.add_edge(
         "unresolved",
@@ -336,6 +342,4 @@ def build_graph():
 
     memory = MemorySaver()
 
-    return builder.compile(
-        checkpointer=memory
-    )
+    return builder.compile(checkpointer=memory).with_config(recursion_limit=40)

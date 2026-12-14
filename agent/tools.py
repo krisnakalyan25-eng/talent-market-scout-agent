@@ -198,29 +198,36 @@ def fetch_jobs(
 
     jobs = []
 
-    for job in data["results"]:
+    def display_name(value):
+        name = value.get("display_name") if isinstance(value, dict) else None
+        return name if isinstance(name, str) else None
 
+    for job in data["results"]:
+        if not isinstance(job, dict) or not isinstance(job.get("title"), str):
+            continue
+        if not job["title"].strip():
+            continue
         jobs.append({
-            "id": job.get("id"),
-            "title": job.get("title"),
-            "company": (job.get("company") or {}).get(
-                "display_name"
-            ),
-            "location": (job.get("location") or {}).get(
-                "display_name"
-            ),
-            "description": job.get("description"),
+            "id": job.get("id") if isinstance(job.get("id"), (str, int)) else None,
+            "title": job["title"],
+            "company": display_name(job.get("company")),
+            "location": display_name(job.get("location")),
+            "description": job.get("description") if isinstance(job.get("description"), str) else "",
+            "salary_period": job.get("salary_period"),
             "salary_min": job.get("salary_min"),
             "salary_max": job.get("salary_max"),
             "salary_is_predicted": job.get(
                 "salary_is_predicted"
             ),
-            "currency": SUPPORTED_COUNTRIES[country],
+            "currency": job.get("currency", SUPPORTED_COUNTRIES[country]),
             "created": job.get("created"),
             "url": job.get("redirect_url"),
             "contract_type": job.get("contract_type"),
             "source": "Adzuna"
         })
+
+    if data["results"] and not jobs:
+        raise RuntimeError("No valid records in Adzuna response.")
 
     return {
         "role": role,

@@ -1,4 +1,4 @@
-from agent.analysis import create_relevance_cache_key
+from agent.analysis import create_relevance_cache_key, analyze_demand, analyze_compensation
 from agent.analysis import (
     deduplicate_jobs,
     filter_relevant_jobs
@@ -26,33 +26,14 @@ from agent.prompts import (
 )
 
 
-llm = ChatGoogleGenerativeAI(
-    model=GEMINI_MODEL,
-    google_api_key=GOOGLE_API_KEY
-)
+llm = structured_llm = planning_llm = search_llm = relevance_llm = None
+if GOOGLE_API_KEY and GEMINI_MODEL:
+    llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
+    structured_llm = llm.with_structured_output(HiringRequest)
+    planning_llm = llm.with_structured_output(SearchPlan)
+    search_llm = llm.bind_tools([search_jobs])
+    relevance_llm = llm.with_structured_output(JobRelevanceBatch)
 
-llm = ChatGoogleGenerativeAI(
-    model=GEMINI_MODEL,
-    google_api_key=GOOGLE_API_KEY
-)
-
-# Used for intake and clarification
-structured_llm = llm.with_structured_output(
-    HiringRequest
-)
-
-# Used for search planning
-planning_llm = llm.with_structured_output(
-    SearchPlan
-)
-
-search_llm = llm.bind_tools(
-    [search_jobs]
-)
-
-relevance_llm = llm.with_structured_output(
-    JobRelevanceBatch
-)
 
 MAX_PAGES_PER_TITLE = 3
 
@@ -77,10 +58,14 @@ def intake_node(state: AgentState):
         HumanMessage(content=state["user_request"])
     ]
 
-    result = structured_llm.invoke(messages)
+    try:
+        request = structured_llm.invoke(messages).model_dump(mode="json")
+    except Exception:
+        return {"status": "intake_failed",
+                "search_errors": ["Gemini could not process intake."]}
 
     return {
-        "hiring_request": result.model_dump(mode="json"),
+        "hiring_request": request,
         "status": "intake_completed",
         "clarification_history": [],
         "clarification_attempts": 0,
@@ -137,10 +122,14 @@ def resolve_clarification_node(state: AgentState):
         )
     ]
 
-    result = structured_llm.invoke(messages)
+    try:
+        request = structured_llm.invoke(messages).model_dump(mode="json")
+    except Exception:
+        return {"status": "clarification_failed",
+                "search_errors": ["Gemini could not process clarification."]}
 
     return {
-        "hiring_request": result.model_dump(mode="json"),
+        "hiring_request": request,
         "status": "clarification_processed"
     }
 
@@ -212,7 +201,7 @@ def plan_search_node(state: AgentState):
         plan["target_count"] = 100
         plan["results_per_page"] = 50
 
-        assumptions = [
+        assumptions = list(plan.get("assumptions", [])) + [
             "Initial search window is 30 days.",
             "Target is 100 unique relevant postings.",
             "Retrieve up to 50 results per page."
@@ -513,6 +502,9 @@ def execute_search_tools_node(state: AgentState):
             )
 
             print("Error:", error_message)
+            if any(term in error_message.lower() for term in
+                   ("authentication", "access failed", "rate limit", "credentials")):
+                break
 
             continue
 
@@ -848,6 +840,17 @@ def filter_relevant_jobs_node(state: AgentState):
     uncertain_jobs = []
 
     relevance_decisions = []
+
+    if clear_matches:
+        location = plan["location"].strip().casefold()
+        accepted = []
+        for job in clear_matches:
+            actual = (job.get("location") or "").strip().casefold()
+            if location and actual == location:
+                accepted.append(job)
+            else:
+                remaining_jobs.append(job)
+        clear_matches = accepted
 
     relevance_errors = list(
         state.get("relevance_errors", [])
@@ -1365,7 +1368,9 @@ def broaden_search_node(state: AgentState):
         "search_errors": errors,
         "broadening_attempts": attempt_number,
         "broadening_history": history,
-        "active_search_days": new_days,
+        "active_search_days": (new_days if any(
+            row.get("broadening_attempt") == attempt_number for row in metadata
+        ) else previous_days),
         "status": "search_broadened"
     }
 def finalize_collection_node(state: AgentState):
@@ -1391,6 +1396,13 @@ def finalize_collection_node(state: AgentState):
     assumptions = list(
         state.get("assumptions", [])
     )
+
+    if errors and not state.get("search_metadata") and not state.get("raw_jobs"):
+        return {
+            "collection_completed": False,
+            "collection_stop_reason": "No search request succeeded.",
+            "status": "collection_failed"
+        }
 
     if relevant_count >= target_count:
 
@@ -1449,3 +1461,24 @@ def finalize_collection_node(state: AgentState):
             else "collection_completed_with_shortfall"
         )
     }
+
+def analyze_demand_node(state: AgentState):
+    if state["status"] == "collection_failed":
+        return {"demand_analysis": {"available": False,
+                                    "limitations": [state["collection_stop_reason"]]}}
+    plan = state["search_plan"]
+    days = max((row.get("max_days_old", plan["max_days_old"])
+                for row in state.get("search_metadata", [])),
+               default=state.get("active_search_days", plan["max_days_old"]))
+    result = analyze_demand(state["relevant_jobs"], plan["target_count"], days)
+    if state.get("search_errors") or state.get("relevance_errors"):
+        result["limitations"].append("Search or relevance errors limited coverage.")
+    return {"demand_analysis": result}
+
+
+def analyze_compensation_node(state: AgentState):
+    if state["status"] == "collection_failed":
+        return {"compensation_analysis": {"available": False,
+                                          "limitations": [state["collection_stop_reason"]]}}
+    return {"compensation_analysis": analyze_compensation(
+        state["relevant_jobs"], state["search_plan"]["currency"])}

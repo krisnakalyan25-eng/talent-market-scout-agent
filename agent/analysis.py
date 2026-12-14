@@ -474,3 +474,92 @@ def analyze_demand(
 
         "limitations": limitations
     }
+
+def analyze_compensation(jobs: list[dict], currency: str) -> dict:
+    """Count disclosure separately from comparable, two-sided pay observations."""
+    from math import isfinite
+    from statistics import median, quantiles
+
+    currency = currency.strip().upper()
+    periods = {"annual": "annual", "yearly": "annual", "year": "annual",
+               "monthly": "monthly", "month": "monthly",
+               "hourly": "hourly", "hour": "hourly"}
+
+    groups = {}
+    excluded = Counter()
+    disclosed = 0
+
+    def positive(value):
+        try:
+            return type(value) in (int, float) and isfinite(value) and value > 0
+        except OverflowError:
+            return False
+
+    for job in jobs:
+        low, high = job.get("salary_min"), job.get("salary_max")
+        flag = job.get("salary_is_predicted")
+        if low is None and high is None:
+            excluded["missing_salary"] += 1
+            continue
+        if flag in (True, 1, "1"):
+            excluded["predicted"] += 1
+            continue
+        if flag not in (False, 0, "0"):
+            excluded["unknown_prediction_status"] += 1
+            continue
+        if any(not positive(v) for v in (low, high) if v is not None):
+            excluded["invalid_salary"] += 1
+            continue
+        if low is not None and high is not None and low > high:
+            excluded["reversed_range"] += 1
+            continue
+        disclosed += 1
+        if low is None or high is None:
+            excluded["one_sided"] += 1
+            continue
+        code = str(job.get("currency") or "").strip().upper()
+        if code not in {"INR", "USD", "GBP", "AUD", "CAD"} or code != currency:
+            excluded["unknown_or_other_currency"] += 1
+            continue
+        period = periods.get(str(job.get("salary_period")).strip().lower())
+        if not period:
+            excluded["unknown_period"] += 1
+            continue
+        groups.setdefault(period, []).append(low + (high - low) / 2)
+
+    total = len(jobs)
+    usable = sum(map(len, groups.values()))
+    limitations = [
+        "Only confirmed non-predicted pay counts as disclosed. One-sided pay counts "
+        "toward disclosure only. No currency conversion or annualization.",
+        "Percentiles use inclusive linear interpolation within each period."
+    ]
+    if excluded:
+        limitations.append("Excluded observations are counted by first exclusion reason.")
+    if not usable:
+        limitations.append("No comparable salary ranges. Pay distribution unavailable.")
+    summary = {}
+    for period, values in groups.items():
+        p25 = p75 = band = None
+        if len(values) >= 2:
+            first, _, third = quantiles(values, n=4, method="inclusive")
+            p25, p75 = round(first, 2), round(third, 2)
+            band = [p25, p75]
+        if len(values) < 5:
+            limitations.append(f"Sparse {period} evidence ({len(values)}). "
+                               "Quartiles require two observations.")
+        summary[period] = {
+            "salary_period": period, "currency": currency,
+            "observations": len(values), "median": round(median(values), 2),
+            "p25": p25, "p75": p75, "middle_50_band": band
+        }
+
+    return {
+        "total_relevant_postings": total,
+        "disclosed_count": disclosed,
+        "disclosure_percentage": round(100 * disclosed / total, 2) if total else 0,
+        "usable_observations": usable,
+        "coverage_percentage": round(100 * usable / total, 2) if total else 0,
+        "currency": currency, "by_period": summary,
+        "exclusions": dict(excluded), "limitations": limitations
+    }
