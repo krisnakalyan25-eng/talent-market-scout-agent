@@ -1,3 +1,4 @@
+from pydantic import model_validator
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -89,8 +90,16 @@ class SearchPlan(BaseModel):
         default_factory=list
     )
 class JobRelevanceDecision(BaseModel):
+    # Ask for the field in the provider schema but contain omissions to one row.
+    @model_validator(mode="before")
+    @classmethod
+    def handle_missing_duty(cls, data):
+        if isinstance(data, dict) and "primary_duty" not in data:
+            return {**data, "primary_duty": None}
+        return data
+
     primary_duty: str | None = Field(
-        default=None, description="Verbatim primary responsibility for relevant decisions"
+        description="Copy 4+ consecutive words describing a primary duty for relevant decisions. Otherwise null."
     )
 
     posting_index: int = Field(

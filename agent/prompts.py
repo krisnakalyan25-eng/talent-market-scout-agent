@@ -220,6 +220,10 @@ Rules:
 - Do not accept jobs merely because they contain
   similar keywords.
 - Compare the primary deliverables, not just title variants or tools.
+  For Software Engineer, core duties include designing, implementing,
+  testing and maintaining software. Distinguish this from managing teams,
+  recruiting, selling or using software. A short description can suffice
+  if it directly describes the core work.
   For Data Analyst, require analysis and interpretation of datasets to
   inform decisions as a core duty. SQL, reporting or data analysis as
   incidental tasks do not qualify. Environmental consulting, compliance
@@ -230,6 +234,9 @@ Rules:
 - For relevant decisions copy a contiguous primary duty of at least four
   words verbatim from the description into primary_duty. Explain why it
   is central. If the primary duties are unclear, return uncertain.
+- Use location_verified as the application check of city and region.
+  If false, reject explicit conflicts and otherwise return uncertain.
+  If true, equivalent geographic formatting is already verified.
 - Respect confirmed location, seniority and work mode. Bangalore and
   Bengaluru are aliases. A shared state or country cannot establish a city match.
 - If an explicit constraint cannot be verified,

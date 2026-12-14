@@ -2,7 +2,7 @@ from agent.analysis import create_relevance_cache_key, analyze_demand, analyze_c
 from agent.analysis import (
     clear_location_match,
     deduplicate_jobs,
-    filter_relevant_jobs
+    occupational_match, supported_duty
 )
 import json
 from agent.tools import search_jobs
@@ -824,35 +824,22 @@ def filter_relevant_jobs_node(state: AgentState):
         state.get("relevance_cache", {})
     )
 
-    clear_matches, remaining_jobs = (
-        filter_relevant_jobs(
-            unique_jobs,
-            plan["title_variants"]
-        )
-    )
-
-    if plan.get("seniority") or plan.get("work_mode"):
-
-        clear_matches = []
-        remaining_jobs = list(unique_jobs)
+    clear_matches, remaining_jobs, mismatches = [], [], []
+    constrained = bool(plan.get("seniority") or plan.get("work_mode"))
+    for job in unique_jobs:
+        match = occupational_match(job.get("title"), plan["primary_role"])
+        if match == "mismatch":
+            mismatches.append(job)
+        elif match == "clear" and not constrained and clear_location_match(
+                plan["location"], job.get("location"), job.get("location_area")):
+            clear_matches.append(job)
+        else:
+            remaining_jobs.append(job)
 
     relevant_jobs = []
     rejected_jobs = []
     uncertain_jobs = []
-
     relevance_decisions = []
-
-    if clear_matches:
-        role = " ".join(plan["primary_role"].casefold().split())
-        accepted = []
-        for job in clear_matches:
-            title = " ".join((job.get("title") or "").casefold().split())
-            # Variant and compound titles need evidence of primary duties.
-            if title == role and clear_location_match(plan["location"], job.get("location")):
-                accepted.append(job)
-            else:
-                remaining_jobs.append(job)
-        clear_matches = accepted
 
     relevance_errors = list(
         state.get("relevance_errors", [])
@@ -895,6 +882,10 @@ def filter_relevant_jobs_node(state: AgentState):
     # --------------------------------
     # 2. DETERMINISTIC TITLE MATCHES
     # --------------------------------
+
+    for job in mismatches:
+        record_decision(job, {"relevance": "irrelevant",
+                              "reason": "Different primary occupation"}, "title_matching")
 
     for job in clear_matches:
 
@@ -1007,7 +998,10 @@ def filter_relevant_jobs_node(state: AgentState):
                 plan
             )
 
-            cache[key] = decision
+            # Don't persist invalid positive evidence across broadening passes.
+            if decision["reason"] not in ("Missing primary duty evidence",
+                                          "Unverified primary duty evidence"):
+                cache[key] = decision
 
             record_decision(
                 job,
@@ -1106,11 +1100,14 @@ def classify_relevance_batch(
         "postings": [
             {
                 "posting_index": index,
+                "location_area": job.get("location_area", []),
+                "location_verified": clear_location_match(
+                    plan["location"], job.get("location"), job.get("location_area")),
                 "title": job.get("title"),
                 "location": job.get("location"),
                 "description": (
                     job.get("description") or ""
-                )[:1500]
+                )[:3000]
             }
             for index, job in enumerate(jobs)
         ]
@@ -1147,13 +1144,16 @@ def classify_relevance_batch(
             )
 
         if decision.relevance == "relevant":
-            quote = " ".join((decision.primary_duty or "").casefold().split())
-            text = " ".join(payload["postings"][index]["description"].casefold().split())
-            if len(quote.split()) < 4 or quote not in text:
-                decisions[index] = {
-                    "relevance": "uncertain",
-                    "reason": "No verifiable primary responsibility in the supplied description."
-                }
+            posting = payload["postings"][index]
+            problem = None
+            if not posting["location_verified"]:
+                problem = "Location not verified against requested geography"
+            elif not decision.primary_duty:
+                problem = "Missing primary duty evidence"
+            elif not supported_duty(decision.primary_duty, posting["description"]):
+                problem = "Unverified primary duty evidence"
+            if problem:
+                decisions[index] = {"relevance": "uncertain", "reason": problem}
                 continue
         decisions[index] = {
             "relevance": decision.relevance,
@@ -1165,6 +1165,10 @@ def classify_relevance_batch(
             "Missing posting decisions."
         )
 
+    print("Relevance batch: model positives",
+          sum(item.relevance == "relevant" for item in result.decisions),
+          "validated positives",
+          sum(item["relevance"] == "relevant" for item in decisions.values()))
     return decisions
 
 def broaden_search_node(state: AgentState):

@@ -114,22 +114,77 @@ def deduplicate_jobs(
             )
 
     return unique_jobs, duplicate_count
-def clear_location_match(requested, actual):
-    """Only discard qualifiers known to describe the same city."""
+
+
+def clear_location_match(requested, actual, area=None):
+    """Adzuna area is ordered country to locality. Never substitute county for city."""
     aliases = {"bengaluru": "bangalore", "tx": "texas", "usa": "united states",
-               "us": "united states", "u.s.": "united states", "in": "india"}
-    cities = {"bangalore": {"karnataka", "india"}, "austin": {"texas", "united states"}}
+               "us": "united states", "u.s.": "united states", "uk": "united kingdom"}
+    # Display-only fallback when the hierarchy is missing or incomplete.
+    known = {"bangalore": ("india", "karnataka", "bangalore urban"),
+             "austin": ("united states", "texas", "travis county")}
 
-    def parts(value):
-        tokens = [" ".join(part.casefold().split()) for part in (value or "").split(",")]
-        return [aliases.get(token, token) for token in tokens]
+    def canonical(value):
+        token = " ".join(value.casefold().split())
+        return aliases.get(token, token)
 
-    left, right = parts(requested), parts(actual)
-    if not left[0] or left[0] != right[0]:
+    left = [canonical(x) for x in requested.split(",")]
+    right = [canonical(x) for x in (actual or "").split(",")]
+    city = left[0]
+    if not city or city != right[0]:
         return False
-    if left[0] in cities:
-        return set(left[1:] + right[1:]) <= cities[left[0]]
+    path = [canonical(x) for x in (area or [])]
+    if path and path[-1] != city:
+        return False
+    qualifiers = set(left[1:] + right[1:])
+    if city in known:
+        country, state, district = known[city]
+        if path and (path[0] != country or (len(path) > 2 and path[1] != state)):
+            return False
+        return qualifiers <= {country, state, district}
+    if path:
+        return qualifiers <= set(path[:-1])
     return left == right
+
+
+def occupational_match(title, role):
+    """Return clear, mismatch or review. Only accept whole occupational titles."""
+    role = normalize_text(role)
+    # A named product, explicit engineering title and technical specialization.
+    segments = re.split(r"\s+[-\u2013\u2014]\s+", (title or "").strip())
+    if (role == "software engineer" and len(segments) == 3
+            and re.fullmatch(r"[A-Z][\w.]+", segments[0])
+            and normalize_text(segments[0]) not in {"manager", "recruiter", "sales", "intern"}
+            and normalize_text(segments[-1]) in {"infrastructure", "platform", "backend", "frontend"}):
+        title = segments[1]
+    title = normalize_text(title)
+    if title and title == role:
+        return "clear"
+    base = re.sub(r"^(?:(?:senior|sr|junior|jr|staff|principal|lead|associate) )+", "", title)
+    if role == "software engineer":
+        if re.fullmatch(r"(?:software engineering manager|software engineer manager|"
+                        r"data engineer|sales engineer|software engineering recruiter)", base):
+            return "mismatch"
+        if re.fullmatch(r"(?:(?:back ?end|front ?end|full stack) )?"
+                        r"software (?:engineer|development engineer|developer)", base):
+            return "clear"
+    if role == "data analyst" and base == role:
+        return "clear"
+    return "review"
+
+
+def supported_duty(quote, description):
+    """Compare contiguous whole tokens within the exact text supplied to Gemini."""
+    from html import unescape
+
+    def tokens(text):
+        clean = unicodedata.normalize("NFKC", unescape(text or "")).casefold()
+        return re.findall(r"\w+[+#]*", clean)
+
+    words = tokens(quote)
+    return len(words) >= 4 and (
+        " " + " ".join(words) + " " in " " + " ".join(tokens(description)) + " "
+    )
 
 
 def filter_relevant_jobs(
@@ -180,6 +235,7 @@ def create_relevance_cache_key(
         "title": job.get("title"),
         "location": job.get("location"),
         "description": job.get("description"),
+        "location_area": job.get("location_area"),
         "requested_role": plan["primary_role"],
         "requested_location": plan["location"],
         "seniority": plan.get("seniority"),

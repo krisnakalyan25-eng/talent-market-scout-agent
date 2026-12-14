@@ -207,7 +207,11 @@ def fetch_jobs(
             continue
         if not job["title"].strip():
             continue
+        location_data = job.get("location")
+        area = location_data.get("area") if isinstance(location_data, dict) else None
         jobs.append({
+            "location_area": area if isinstance(area, list) and all(
+                isinstance(part, str) and part.strip() for part in area) else [],
             "id": job.get("id") if isinstance(job.get("id"), (str, int)) else None,
             "title": job["title"],
             "company": display_name(job.get("company")),
