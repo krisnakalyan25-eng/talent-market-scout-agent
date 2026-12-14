@@ -2,6 +2,8 @@ import re
 import unicodedata
 import hashlib
 import json
+from collections import Counter
+from datetime import datetime, timezone
 
 
 def normalize_text(value: str | None) -> str:
@@ -176,3 +178,299 @@ def create_relevance_cache_key(
     return hashlib.sha256(
         serialized.encode("utf-8")
     ).hexdigest()
+
+def calculate_top_values(
+    jobs: list[dict],
+    field: str,
+    limit: int = 10
+) -> dict:
+
+    counts = Counter()
+
+    display_names = {}
+
+    missing_count = 0
+
+    unknown_values = {
+        "",
+        "unknown",
+        "not specified",
+        "n/a",
+        "none",
+        "confidential"
+    }
+
+    for job in jobs:
+
+        value = job.get(field)
+
+        if not isinstance(value, str):
+
+            missing_count += 1
+            continue
+
+        value = " ".join(value.split())
+
+        key = value.casefold()
+
+        if key in unknown_values:
+
+            missing_count += 1
+            continue
+
+        counts[key] += 1
+
+        if key not in display_names:
+
+            display_names[key] = value
+
+    total_postings = len(jobs)
+
+    known_count = total_postings - missing_count
+
+    top_values = []
+
+    for key, count in counts.most_common(limit):
+
+        percentage = (
+            round(count / total_postings * 100, 2)
+            if total_postings
+            else 0
+        )
+
+        top_values.append({
+            "name": display_names[key],
+            "posting_count": count,
+            "percentage_of_postings": percentage
+        })
+
+    return {
+        "total_postings": total_postings,
+        "known_count": known_count,
+        "missing_count": missing_count,
+        "unique_count": len(counts),
+        "top_values": top_values
+    }
+
+def calculate_posting_recency(
+    jobs: list[dict],
+    now: datetime | None = None
+) -> dict:
+
+    if now is None:
+
+        now = datetime.now(timezone.utc)
+
+    if now.tzinfo is None:
+
+        raise ValueError(
+            "Reference datetime must include a timezone."
+        )
+
+    windows = {
+        "last_7_days": 0,
+        "last_30_days": 0,
+        "last_60_days": 0,
+        "last_90_days": 0
+    }
+
+    valid_date_count = 0
+
+    missing_date_count = 0
+
+    invalid_date_count = 0
+
+    older_than_90_days = 0
+
+    for job in jobs:
+
+        created = job.get("created")
+
+        if not created:
+
+            missing_date_count += 1
+            continue
+
+        try:
+
+            posted_at = datetime.fromisoformat(
+                created.replace("Z", "+00:00")
+            )
+
+            if posted_at.tzinfo is None:
+
+                posted_at = posted_at.replace(
+                    tzinfo=timezone.utc
+                )
+
+            age_seconds = (
+                now - posted_at
+            ).total_seconds()
+
+            age_days = age_seconds / 86400
+
+            if age_days < 0:
+
+                invalid_date_count += 1
+                continue
+
+            valid_date_count += 1
+
+            if age_days <= 7:
+
+                windows["last_7_days"] += 1
+
+            if age_days <= 30:
+
+                windows["last_30_days"] += 1
+
+            if age_days <= 60:
+
+                windows["last_60_days"] += 1
+
+            if age_days <= 90:
+
+                windows["last_90_days"] += 1
+
+            else:
+
+                older_than_90_days += 1
+
+        except (ValueError, TypeError, AttributeError):
+
+            invalid_date_count += 1
+
+    return {
+        "reference_date": now.isoformat(),
+        "total_postings": len(jobs),
+        "valid_date_count": valid_date_count,
+        "missing_date_count": missing_date_count,
+        "invalid_date_count": invalid_date_count,
+        "older_than_90_days": older_than_90_days,
+        **windows
+    }
+
+def analyze_demand(
+    jobs: list[dict],
+    target_count: int,
+    search_window_days: int,
+    now: datetime | None = None
+) -> dict:
+
+    if target_count <= 0:
+
+        raise ValueError(
+            "Target count must be positive."
+        )
+
+    total_postings = len(jobs)
+
+    employer_analysis = calculate_top_values(
+        jobs,
+        field="company",
+        limit=10
+    )
+
+    title_analysis = calculate_top_values(
+        jobs,
+        field="title",
+        limit=10
+    )
+
+    recency_analysis = calculate_posting_recency(
+        jobs,
+        now=now
+    )
+
+    target_achievement = round(
+        total_postings / target_count * 100,
+        2
+    )
+
+    target_shortfall = max(
+        0,
+        target_count - total_postings
+    )
+
+    employer_coverage = round(
+        employer_analysis["known_count"]
+        / total_postings * 100,
+        2
+    ) if total_postings else 0
+
+    date_coverage = round(
+        recency_analysis["valid_date_count"]
+        / total_postings * 100,
+        2
+    ) if total_postings else 0
+
+    limitations = [
+        "Statistics describe collected relevant "
+        "job advertisements, not the entire market.",
+
+        "Posting counts do not necessarily equal "
+        "the number of open vacancies.",
+
+        "Search results are limited by API coverage "
+        "and collection limits."
+    ]
+
+    if target_shortfall > 0:
+
+        limitations.append(
+            f"Collection target missed by "
+            f"{target_shortfall} postings."
+        )
+
+    if employer_analysis["missing_count"] > 0:
+
+        limitations.append(
+            "Some postings do not identify "
+            "their employer."
+        )
+
+    if date_coverage < 100 and total_postings:
+
+        limitations.append(
+            "Some postings have missing or "
+            "invalid creation dates."
+        )
+
+    return {
+        "total_relevant_postings": total_postings,
+
+        "target_count": target_count,
+
+        "target_achievement_percentage":
+            target_achievement,
+
+        "target_shortfall": target_shortfall,
+
+        "search_window_days": search_window_days,
+
+        "unique_employers":
+            employer_analysis["unique_count"],
+
+        "unique_job_titles":
+            title_analysis["unique_count"],
+
+        "top_employers":
+            employer_analysis["top_values"],
+
+        "top_job_titles":
+            title_analysis["top_values"],
+
+        "posting_recency":
+            recency_analysis,
+
+        "employer_data_coverage_percentage":
+            employer_coverage,
+
+        "date_data_coverage_percentage":
+            date_coverage,
+
+        "missing_employer_count":
+            employer_analysis["missing_count"],
+
+        "limitations": limitations
+    }
