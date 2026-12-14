@@ -12,12 +12,17 @@ from langgraph.types import interrupt
 
 from config import GOOGLE_API_KEY, GEMINI_MODEL
 from agent.state import AgentState
-from agent.schemas import HiringRequest, SearchPlan
+from agent.schemas import (
+    HiringRequest,
+    SearchPlan,
+    JobRelevanceBatch
+)
 from agent.prompts import (
     INTAKE_PROMPT,
     CLARIFICATION_PROMPT,
     SEARCH_PLAN_PROMPT,
-    TOOL_SELECTION_PROMPT
+    TOOL_SELECTION_PROMPT,
+    RELEVANCE_PROMPT
 )
 
 
@@ -43,6 +48,10 @@ planning_llm = llm.with_structured_output(
 
 search_llm = llm.bind_tools(
     [search_jobs]
+)
+
+relevance_llm = llm.with_structured_output(
+    JobRelevanceBatch
 )
 
 MAX_PAGES_PER_TITLE = 3
@@ -792,9 +801,12 @@ def deduplicate_jobs_node(state: AgentState):
         "status": "deduplication_completed"
     }
 
+RELEVANCE_BATCH_SIZE = 20
+
+
 def filter_relevant_jobs_node(state: AgentState):
 
-    print("\n[NODE] Filter Relevant Jobs")
+    print("\n[NODE] Intelligent Relevance Filtering")
 
     unique_jobs = state.get("unique_jobs", [])
 
@@ -802,22 +814,151 @@ def filter_relevant_jobs_node(state: AgentState):
 
     title_variants = plan["title_variants"]
 
-    relevant_jobs, rejected_jobs = (
+    # --------------------------------
+    # 1. DETERMINISTIC FILTERING
+    # --------------------------------
+
+    clear_matches, remaining_jobs = (
         filter_relevant_jobs(
             unique_jobs,
             title_variants
         )
     )
 
+    # Explicit constraints require further review
+
+    if plan.get("seniority") or plan.get("work_mode"):
+
+        clear_matches = []
+
+        remaining_jobs = list(unique_jobs)
+
+    relevant_jobs = list(clear_matches)
+
+    rejected_jobs = []
+
+    uncertain_jobs = []
+
+    relevance_errors = []
+
+    relevance_decisions = []
+
+    batch_count = 0
+
+    print("Unique postings:", len(unique_jobs))
+
+    print("Clear title matches:", len(clear_matches))
+
+    print("Postings requiring review:", len(remaining_jobs))
+
+    for job in clear_matches:
+
+        relevance_decisions.append({
+            "job_id": job.get("id"),
+            "title": job.get("title"),
+            "relevance": "relevant",
+            "reason": "Approved title match",
+            "method": "title_matching"
+        })
+
+    # --------------------------------
+    # 2. LLM BATCH CLASSIFICATION
+    # --------------------------------
+
+    for start in range(
+        0,
+        len(remaining_jobs),
+        RELEVANCE_BATCH_SIZE
+    ):
+
+        batch = remaining_jobs[
+            start:start + RELEVANCE_BATCH_SIZE
+        ]
+
+        batch_count += 1
+
+        print(
+            f"\nProcessing relevance batch "
+            f"{batch_count}"
+        )
+
+        print("Batch size:", len(batch))
+
+        try:
+
+            decisions = classify_relevance_batch(
+                batch,
+                plan
+            )
+
+        except Exception as error:
+
+            message = (
+                f"Relevance batch {batch_count} "
+                f"failed: {type(error).__name__}"
+            )
+
+            relevance_errors.append(message)
+
+            print(message)
+
+            uncertain_jobs.extend(batch)
+
+            for job in batch:
+
+                relevance_decisions.append({
+                    "job_id": job.get("id"),
+                    "title": job.get("title"),
+                    "relevance": "uncertain",
+                    "reason": "Classification failed",
+                    "method": "fallback"
+                })
+
+            continue
+
+        # --------------------------------
+        # 3. DISTRIBUTE CLASSIFIED JOBS
+        # --------------------------------
+
+        for index, job in enumerate(batch):
+
+            decision = decisions[index]
+
+            relevance = decision["relevance"]
+
+            if relevance == "relevant":
+
+                relevant_jobs.append(job)
+
+            elif relevance == "irrelevant":
+
+                rejected_jobs.append(job)
+
+            else:
+
+                uncertain_jobs.append(job)
+
+            relevance_decisions.append({
+                "job_id": job.get("id"),
+                "title": job.get("title"),
+                "relevance": relevance,
+                "reason": decision["reason"],
+                "method": "llm"
+            })
+
+    # --------------------------------
+    # 4. CALCULATE FINAL COUNTS
+    # --------------------------------
+
     relevant_count = len(relevant_jobs)
 
     irrelevant_count = len(rejected_jobs)
 
+    uncertain_count = len(uncertain_jobs)
+
     target_count = plan["target_count"]
 
-    target_reached = (
-        relevant_count >= target_count
-    )
+    target_reached = relevant_count >= target_count
 
     processing_summary = {
         "raw_count": len(
@@ -827,39 +968,41 @@ def filter_relevant_jobs_node(state: AgentState):
             "duplicate_count", 0
         ),
         "unique_count": len(unique_jobs),
+        "title_match_count": len(clear_matches),
+        "llm_review_count": len(remaining_jobs),
         "irrelevant_count": irrelevant_count,
+        "uncertain_count": uncertain_count,
         "relevant_count": relevant_count,
+        "relevance_batch_count": batch_count,
+        "relevance_error_count": len(relevance_errors),
         "target_count": target_count,
         "target_reached": target_reached
     }
 
-    print("\n--- DATA PROCESSING SUMMARY ---")
+    print("\n--- INTELLIGENT FILTERING SUMMARY ---")
 
     print(
-        "Raw postings:",
-        processing_summary["raw_count"]
+        json.dumps(
+            processing_summary,
+            indent=2,
+            ensure_ascii=False
+        )
     )
 
-    print(
-        "Duplicates removed:",
-        processing_summary["duplicate_count"]
-    )
-
-    print("Unique postings:", len(unique_jobs))
-
-    print("Irrelevant postings:", irrelevant_count)
-
-    print("Relevant postings:", relevant_count)
-
-    print("Target postings:", target_count)
-
-    print("Target reached:", target_reached)
+    # --------------------------------
+    # 5. UPDATE LANGGRAPH STATE
+    # --------------------------------
 
     return {
         "relevant_jobs": relevant_jobs,
         "rejected_jobs": rejected_jobs,
+        "uncertain_jobs": uncertain_jobs,
         "irrelevant_count": irrelevant_count,
+        "uncertain_count": uncertain_count,
         "relevant_count": relevant_count,
+        "relevance_errors": relevance_errors,
+        "relevance_batch_count": batch_count,
+        "relevance_decisions": relevance_decisions,
         "target_reached": target_reached,
         "processing_summary": processing_summary,
         "status": (
@@ -868,3 +1011,74 @@ def filter_relevant_jobs_node(state: AgentState):
             else "insufficient_relevant_jobs"
         )
     }
+
+def classify_relevance_batch(
+    jobs: list[dict],
+    plan: dict
+) -> dict:
+
+    if not jobs:
+        return {}
+
+    payload = {
+        "hiring_request": {
+            "role": plan["primary_role"],
+            "location": plan["location"],
+            "seniority": plan.get("seniority"),
+            "work_mode": plan.get("work_mode"),
+            "title_variants": plan["title_variants"]
+        },
+        "postings": [
+            {
+                "posting_index": index,
+                "title": job.get("title"),
+                "location": job.get("location"),
+                "description": (
+                    job.get("description") or ""
+                )[:1500]
+            }
+            for index, job in enumerate(jobs)
+        ]
+    }
+
+    messages = [
+        SystemMessage(
+            content=RELEVANCE_PROMPT
+        ),
+        HumanMessage(
+            content=json.dumps(
+                payload,
+                ensure_ascii=False
+            )
+        )
+    ]
+
+    result = relevance_llm.invoke(messages)
+
+    decisions = {}
+
+    for decision in result.decisions:
+
+        index = decision.posting_index
+
+        if not 0 <= index < len(jobs):
+            raise ValueError(
+                "Invalid posting index."
+            )
+
+        if index in decisions:
+            raise ValueError(
+                "Duplicate posting decision."
+            )
+
+        decisions[index] = {
+            "relevance": decision.relevance,
+            "reason": decision.reason
+        }
+
+    if len(decisions) != len(jobs):
+        raise ValueError(
+            "Missing posting decisions."
+        )
+
+    return decisions

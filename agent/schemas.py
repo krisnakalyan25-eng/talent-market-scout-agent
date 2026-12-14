@@ -88,3 +88,25 @@ class SearchPlan(BaseModel):
     assumptions: list[str] = Field(
         default_factory=list
     )
+class JobRelevanceDecision(BaseModel):
+
+    posting_index: int = Field(
+        ge=0,
+        description="Index of the job posting in the batch"
+    )
+
+    relevance: Literal[
+        "relevant",
+        "irrelevant",
+        "uncertain"
+    ]
+
+    reason: str = Field(
+        min_length=1,
+        description="Short evidence-based explanation"
+    )
+
+
+class JobRelevanceBatch(BaseModel):
+
+    decisions: list[JobRelevanceDecision]

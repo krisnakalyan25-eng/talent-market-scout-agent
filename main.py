@@ -3,7 +3,6 @@ import json
 from uuid import uuid4
 
 from langgraph.types import Command
-
 from agent.graph import build_graph
 
 
@@ -21,14 +20,13 @@ def main():
     # 1. HIRING INTAKE
     # --------------------------------
 
-    
     user_request = input(
-            "Enter your hiring request: "
-        ).strip()
+        "Enter your hiring request: "
+    ).strip()
 
     if not user_request:
-            print("Hiring request cannot be empty.")
-            return
+        print("Hiring request cannot be empty.")
+        return
 
     initial_state = {
         "user_request": user_request
@@ -160,20 +158,20 @@ def main():
             print(f"\nJob {index}")
 
             print("Title:", job.get("title"))
-
             print("Company:", job.get("company"))
-
             print("Location:", job.get("location"))
-
             print("Currency:", job.get("currency"))
-
             print("Salary Min:", job.get("salary_min"))
-
             print("Salary Max:", job.get("salary_max"))
 
     else:
 
         print("\nNo raw job postings found.")
+
+    # --------------------------------
+    # PAGINATION DETAILS
+    # --------------------------------
+
     if "pagination_requests" in result:
 
         print("\n--- PAGINATION DETAILS ---")
@@ -192,9 +190,10 @@ def main():
             "Stop reason:",
             result.get("pagination_stop_reason")
         )
+
     # --------------------------------
-# DATA PROCESSING RESULTS
-# --------------------------------
+    # 6. DATA PROCESSING RESULTS
+    # --------------------------------
 
     if result.get("processing_summary"):
 
@@ -208,7 +207,11 @@ def main():
             )
         )
 
-        print("\n--- SAMPLE RELEVANT JOBS ---")
+    # --------------------------------
+    # RELEVANT JOBS
+    # --------------------------------
+
+    print("\n--- SAMPLE RELEVANT JOBS ---")
 
     for index, job in enumerate(
         result.get("relevant_jobs", [])[:10],
@@ -218,10 +221,12 @@ def main():
         print(f"\nJob {index}")
 
         print("Title:", job.get("title"))
-
         print("Company:", job.get("company"))
-
         print("Location:", job.get("location"))
+
+    # --------------------------------
+    # REJECTED JOBS
+    # --------------------------------
 
     print("\n--- SAMPLE REJECTED JOBS ---")
 
@@ -234,8 +239,61 @@ def main():
             "-",
             job.get("company")
         )
+
     # --------------------------------
-    # 6. SEARCH ERRORS
+    # UNCERTAIN JOBS
+    # --------------------------------
+
+    print("\n--- SAMPLE UNCERTAIN JOBS ---")
+
+    for job in result.get(
+        "uncertain_jobs", []
+    )[:5]:
+
+        print(
+            job.get("title"),
+            "-",
+            job.get("company")
+        )
+
+    # --------------------------------
+    # LLM RELEVANCE DECISIONS
+    # --------------------------------
+
+    print("\n--- LLM RELEVANCE DECISIONS ---")
+
+    llm_decisions = [
+        decision
+        for decision in result.get(
+            "relevance_decisions", []
+        )
+        if decision.get("method") == "llm"
+    ]
+
+    for decision in llm_decisions[:10]:
+
+        print(
+            json.dumps(
+                decision,
+                indent=2,
+                ensure_ascii=False
+            )
+        )
+
+    # --------------------------------
+    # RELEVANCE ERRORS
+    # --------------------------------
+
+    if result.get("relevance_errors"):
+
+        print("\n--- RELEVANCE ERRORS ---")
+
+        for error in result["relevance_errors"]:
+
+            print(error)
+
+    # --------------------------------
+    # 7. SEARCH ERRORS
     # --------------------------------
 
     if result.get("search_errors"):
@@ -245,6 +303,11 @@ def main():
         for error in result["search_errors"]:
 
             print("-", error)
+
+    # --------------------------------
+    # 8. SEARCH PLAN
+    # --------------------------------
+
     if result.get("search_plan"):
 
         print("\n--- SEARCH PLAN ---")
@@ -256,6 +319,7 @@ def main():
                 ensure_ascii=False
             )
         )
+
 
 if __name__ == "__main__":
     main()

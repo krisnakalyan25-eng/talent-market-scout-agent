@@ -48,3 +48,13 @@ class AgentState(TypedDict):
     target_reached: NotRequired[bool]
 
     processing_summary: NotRequired[dict]
+
+    uncertain_jobs: NotRequired[list[dict]]
+
+    uncertain_count: NotRequired[int]
+
+    relevance_errors: NotRequired[list[str]]
+
+    relevance_batch_count: NotRequired[int]
+
+    relevance_decisions: NotRequired[list[dict]]
