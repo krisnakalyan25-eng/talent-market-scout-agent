@@ -1482,3 +1482,13 @@ def analyze_compensation_node(state: AgentState):
                                           "limitations": [state["collection_stop_reason"]]}}
     return {"compensation_analysis": analyze_compensation(
         state["relevant_jobs"], state["search_plan"]["currency"])}
+
+
+def analyze_skills_node(state: AgentState):
+    from agent.report import analyze_skills
+    return {"skills_analysis": analyze_skills(state["relevant_jobs"], llm)}
+
+
+def generate_market_brief_node(state: AgentState):
+    from agent.report import build_brief
+    return {"market_brief": build_brief(state, llm).model_dump(mode="json")}

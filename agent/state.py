@@ -2,6 +2,17 @@
 from typing import TypedDict, NotRequired
 
 
+class SkillsAnalysis(TypedDict):
+    counts: dict[str, int]
+    analyzed: int
+    analyzed_indices: list[int]
+    failed: int
+    failed_indices: list[int]
+    missing: int
+    errors: list[str]
+    coverage_pct: float
+
+
 class AgentState(TypedDict):
 
     user_request: str
@@ -74,3 +85,6 @@ class AgentState(TypedDict):
     relevance_cache_misses: NotRequired[int]
     demand_analysis: NotRequired[dict]
     compensation_analysis: NotRequired[dict]
+
+    skills_analysis: NotRequired[SkillsAnalysis]
+    market_brief: NotRequired[dict[str, object]]

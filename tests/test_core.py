@@ -94,19 +94,45 @@ def test_graph(monkeypatch, mode):
     if mode == "partial":
         tool.invoke.side_effect = [dict(success=True, jobs=[JOB], total_available=1), failure]
     monkeypatch.setattr(nodes, "search_jobs", tool)
+    model = Mock()
+    monkeypatch.setattr(nodes, "llm", model)
+    model.with_structured_output.return_value.invoke.return_value = dict(
+        title="Analyst", lead_skills=[], emphasis="scope")
+    from agent import graph as graph_module
+    visits = []
+
+    def track(node):
+        def run(state):
+            visits.append(node.__name__)
+            return node(state)
+        return run
+
+    stages = ["analyze_demand_node", "analyze_compensation_node",
+              "analyze_skills_node", "generate_market_brief_node"]
+    for name in stages:
+        monkeypatch.setattr(graph_module, name, track(getattr(graph_module, name)))
     graph = build_graph()
     config = {"configurable": {"thread_id": mode}}
     result = graph.invoke({"user_request": "Analyst"}, config)
     for _ in range(2):
         if result.get("__interrupt__"):
             result = graph.invoke(Command(resume=["London"]), config)
+    assert visits == ([] if mode in ("intake", "clarify") else
+                      stages[:2] if mode == "failed" else stages)
     if mode in ("intake", "clarify"):
         assert result["status"] in ("intake_failed", "clarification_failed")
         tool.invoke.assert_not_called()
         return
     assert "UK market" in result["assumptions"]
     demand = result["demand_analysis"]
+    if mode != "failed":
+        brief = result["market_brief"]
+        assert graph.get_state(config).values["market_brief"] == brief
+        assert brief["run_notes"]["clarification_history"] == [
+            {"questions": ["Where?"], "answers": ["London"]}] * 2
+        assert model.with_structured_output.return_value.invoke.call_count == int(mode == "partial")
     if mode == "failed":
+        assert "market_brief" not in result
         assert result["status"] == "collection_failed" and not demand["available"]
         assert tool.invoke.call_count == 1
     elif mode == "empty":
@@ -133,7 +159,9 @@ def test_reports(tmp_path):
                  collection_stop_reason="Shortfall", demand_analysis=analyze_demand(jobs, 100, 30),
                  compensation_analysis=analyze_compensation(jobs, "GBP"))
     brief = build_brief(state, llm)
-    assert extractor.invoke.call_count == 2
+    assert extractor.invoke.call_count == 5
+    assert brief.run_notes.skills_coverage["failed"] == 1
+    assert brief.run_notes.synthesis.startswith("Deterministic fallback")
     assert brief.skills == {"sql": 10}
     assert brief.postings_analyzed_for_skills == 10
     write_brief(brief, tmp_path)

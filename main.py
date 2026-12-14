@@ -1,6 +1,6 @@
 from pathlib import Path
 from agent.nodes import llm
-from agent.report import build_brief, write_brief
+from agent.report import MarketBrief, write_brief
 
 import json
 from uuid import uuid4
@@ -354,9 +354,9 @@ def main():
     # --------------------------------
 
 
-    if result.get("collection_completed"):
+    if result.get("market_brief"):
         destination = Path("reports") / config["configurable"]["thread_id"]
-        write_brief(build_brief(result, llm), destination)
+        write_brief(MarketBrief.model_validate(result["market_brief"]), destination)
         print("Market brief saved in", destination)
 
     for key in ("demand_analysis", "compensation_analysis"):

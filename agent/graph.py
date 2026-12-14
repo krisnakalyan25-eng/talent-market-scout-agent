@@ -19,6 +19,8 @@ from agent.nodes import (
     finalize_collection_node,
     analyze_demand_node,
     analyze_compensation_node,
+    analyze_skills_node,
+    generate_market_brief_node,
     MAX_BROADENING_ATTEMPTS,
     MAX_TOTAL_RAW_POSTINGS
 )
@@ -329,7 +331,15 @@ def build_graph():
     builder.add_node("analyze_compensation", analyze_compensation_node)
     builder.add_edge("finalize_collection", "analyze_demand")
     builder.add_edge("analyze_demand", "analyze_compensation")
-    builder.add_edge("analyze_compensation", END)
+    builder.add_node("analyze_skills", analyze_skills_node)
+    builder.add_node("generate_market_brief", generate_market_brief_node)
+    builder.add_conditional_edges(
+        "analyze_compensation",
+        lambda state: "analyze_skills" if state.get("collection_completed") else END,
+        ["analyze_skills", END],
+    )
+    builder.add_edge("analyze_skills", "generate_market_brief")
+    builder.add_edge("generate_market_brief", END)
 
     builder.add_edge(
         "unresolved",
